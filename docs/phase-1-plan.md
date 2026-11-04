@@ -1,7 +1,7 @@
 # Phase 1 plan: foundation
 
 Date: 2026-11-04
-Status: proposed, not started
+Status: in progress. Steps 1 and 5 are done. Step 2 is done except for automated tests against a real database. The local Docker database now runs and accepts connections, but the test suite doesn't use it yet.
 
 Based on [capability-analysis.md](capability-analysis.md) and these decisions: Python backend, individuals first, users' own API keys first.
 
