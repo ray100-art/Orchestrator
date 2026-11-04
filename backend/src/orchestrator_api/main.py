@@ -7,9 +7,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response, status
 from pydantic import BaseModel
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from orchestrator_api.config import Settings
+from orchestrator_api.database import create_engine
 from orchestrator_api.logging_config import configure_logging
 from orchestrator_api.vault import Vault, parse_master_keys
 
@@ -43,7 +44,7 @@ def create_app(
         parse_master_keys(settings.master_keys.get_secret_value()),
         settings.active_master_key_version,
     )
-    engine = create_async_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
+    engine = create_engine(settings.database_url.get_secret_value())
     check_database = database_check or _engine_check(engine)
 
     @asynccontextmanager
