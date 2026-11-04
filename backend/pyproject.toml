@@ -1,0 +1,41 @@
+[project]
+name = "orchestrator-api"
+version = "0.1.0"
+description = "Backend service for Orchestrator"
+requires-python = ">=3.13"
+dependencies = [
+    "asyncpg",
+    "cryptography",
+    "fastapi",
+    "pydantic-settings",
+    "sqlalchemy[asyncio]",
+    "uvicorn",
+]
+
+[dependency-groups]
+dev = [
+    "httpx",
+    "pytest",
+    "ruff",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orchestrator_api"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "S", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]
