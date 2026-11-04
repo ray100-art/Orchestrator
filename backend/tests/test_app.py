@@ -3,6 +3,7 @@ import logging
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from orchestrator_api.config import Settings
 from orchestrator_api.main import create_app
@@ -10,6 +11,7 @@ from orchestrator_api.vault import VaultConfigError
 
 DB_PASSWORD = "MARKER-db-password"
 MASTER_KEY = base64.b64encode(bytes(32)).decode()
+ACCESS_TOKEN_SECRET = "MARKER-access-token-secret-at-least-32-bytes"
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -18,6 +20,8 @@ def make_settings(**overrides: object) -> Settings:
         "database_url": f"postgresql+asyncpg://user:{DB_PASSWORD}@127.0.0.1:1/none",
         "master_keys": f"1:{MASTER_KEY}",
         "active_master_key_version": 1,
+        "access_token_secret": ACCESS_TOKEN_SECRET,
+        "google_client_id": "test-client-id",
     }
     return Settings(_env_file=None, **(values | overrides))
 
@@ -67,6 +71,19 @@ def test_settings_do_not_reveal_secrets() -> None:
     settings = make_settings()
     assert DB_PASSWORD not in repr(settings)
     assert MASTER_KEY not in repr(settings)
+    assert ACCESS_TOKEN_SECRET not in repr(settings)
+
+
+def test_startup_fails_with_a_short_access_token_secret() -> None:
+    with pytest.raises(ValidationError) as caught:
+        make_settings(access_token_secret="MARKER-short")
+    assert "MARKER-short" not in str(caught.value)
+
+
+def test_production_requires_a_google_client_id() -> None:
+    with pytest.raises(ValidationError):
+        make_settings(environment="production", google_client_id=None)
+    make_settings(environment="development", google_client_id=None)
 
 
 def test_api_docs_are_off_in_production() -> None:

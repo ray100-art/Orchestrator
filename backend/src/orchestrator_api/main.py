@@ -7,10 +7,12 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response, status
 from pydantic import BaseModel
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from orchestrator_api.auth import router as auth_router
 from orchestrator_api.config import Settings
 from orchestrator_api.database import create_engine
+from orchestrator_api.google_auth import GoogleVerifier, create_google_verifier
 from orchestrator_api.logging_config import configure_logging
 from orchestrator_api.vault import Vault, parse_master_keys
 
@@ -35,6 +37,7 @@ def _engine_check(engine: AsyncEngine) -> DatabaseCheck:
 def create_app(
     settings: Settings | None = None,
     database_check: DatabaseCheck | None = None,
+    google_verifier: GoogleVerifier | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     configure_logging()
@@ -61,6 +64,12 @@ def create_app(
         openapi_url=None if is_production else "/openapi.json",
     )
     app.state.vault = vault
+    app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app.state.access_token_secret = settings.access_token_secret.get_secret_value()
+    if google_verifier is None and settings.google_client_id:
+        google_verifier = create_google_verifier(settings.google_client_id)
+    app.state.google_verifier = google_verifier
+    app.include_router(auth_router)
 
     @app.get("/health")
     async def health(response: Response) -> HealthResponse:
