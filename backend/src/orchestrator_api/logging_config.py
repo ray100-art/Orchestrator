@@ -13,6 +13,10 @@ _SECRET_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
     re.compile(r"AIza[A-Za-z0-9_\-]{10,}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/\-]+=*"),
+    # Signed tokens, such as Google ID tokens and our access tokens.
+    re.compile(r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
+    # Our refresh tokens.
+    re.compile(r"ort_[A-Za-z0-9_\-.]+"),
     re.compile(r"(?i)(postgres(?:ql)?(?:\+\w+)?://[^:/\s]+:)[^@\s]+(@)"),
 )
 

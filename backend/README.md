@@ -9,13 +9,15 @@ Requires [uv](https://docs.astral.sh/uv/) and, for the database, Docker Desktop.
 ```powershell
 uv sync
 Copy-Item .env.example .env
-uv run python -m orchestrator_api.vault   # prints a master key to put in .env
+uv run python -m orchestrator_api.vault   # run twice: a master key and an access token secret for .env
 docker compose up -d
 uv run alembic upgrade head
 uv run uvicorn --factory orchestrator_api.main:create_app --reload
 ```
 
 Keep the master key safe. Stored API keys can't be recovered without it.
+
+Google sign-in returns 503 until `ORCHESTRATOR_GOOGLE_CLIENT_ID` is set to the Web client ID from Google Cloud. Production won't start without it.
 
 ## Database changes
 

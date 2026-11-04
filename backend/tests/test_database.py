@@ -202,6 +202,7 @@ def test_health_reports_ok_against_a_real_database(test_database_url: str) -> No
         database_url=test_database_url,
         master_keys=f"1:{base64.b64encode(bytes(32)).decode()}",
         active_master_key_version=1,
+        access_token_secret="test-access-token-secret-at-least-32-bytes",
     )
     with TestClient(create_app(settings)) as client:
         response = client.get("/health")

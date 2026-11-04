@@ -1,7 +1,7 @@
 # Phase 1 plan: foundation
 
 Date: 2026-11-04
-Status: in progress. Steps 1, 2, 3 and 5 are done. Step 4 is next and needs a Google Cloud project.
+Status: in progress. Steps 1, 2, 3 and 5 are done. Step 4 is built and tested against a simulated Google, and still needs a Google Cloud project to try real sign-in. Rate limiting isn't built yet.
 
 Based on [capability-analysis.md](capability-analysis.md) and these decisions: Python backend, individuals first, users' own API keys first.
 
