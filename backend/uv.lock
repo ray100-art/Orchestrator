@@ -661,6 +661,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "google-auth", extra = ["requests"] },
+    { name = "httpx" },
     { name = "pydantic-settings" },
     { name = "pyjwt" },
     { name = "sqlalchemy", extra = ["asyncio"] },
@@ -669,7 +670,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -681,6 +681,7 @@ requires-dist = [
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "google-auth", extras = ["requests"] },
+    { name = "httpx" },
     { name = "pydantic-settings" },
     { name = "pyjwt" },
     { name = "sqlalchemy", extras = ["asyncio"] },
@@ -689,7 +690,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
     { name = "ruff" },
 ]
