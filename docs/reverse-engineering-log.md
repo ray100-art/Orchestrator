@@ -59,9 +59,23 @@ REA evidence: `ev_af4010323e8bc2942fbd77ceb2e0f6b5f07ac69c395d14aefe8e2685128516
 
 ### CrewAI
 
-**Observed:** the open-source `auth` and `security` folders are small, with files named for OAuth2 tokens and agent fingerprints. Only the file listing was checked, not the code.
+Source read on 2026-11-06 at commit `7abc196`. The `crewai.auth` package only re-exports `crewai_core.auth` and `crewai_core.token_manager`, so those were read.
 
-**Inferred:** a multi-user key vault probably isn't part of the open-source framework. This is low confidence, and nothing here depends on it.
+**Observed (`crewai_core/token_manager.py`):**
+- This is sign-in for one person using the CrewAI command line, not storage for many users. It keeps one access token in a file on the computer.
+- The token is encrypted with Fernet (AES-128-CBC with HMAC), but the key is stored as `secret.key` in the same folder as the encrypted token.
+- The folder is set to owner-only (`0o700`), but failures are ignored, and on Windows that setting has little effect.
+- Only an access token and its expiry are saved. There is no refresh token, so the person signs in again when it expires.
+
+**Observed (`crewai_core/auth/utils.py`):** sign-in tokens are checked properly. It verifies the signature against the provider's published keys and requires `exp`, `iat`, `iss`, `aud` and `sub`, with 10 seconds of clock leeway.
+
+**Observed (`crewai/security`):** `SecurityConfig` holds only an agent fingerprint. Credentials, scoping and delegation are marked `TODO` in its docstring.
+
+**Inferred:**
+- The encryption barely protects anything, because anyone who can read the token file can also read the key beside it. The real protection is file permissions.
+- CrewAI has no multi-user key vault in open source. This is now confirmed by the code rather than guessed from file names.
+
+**Checked against Orchestrator:** our sign-in check already requires the same claims. Our wrapping key is kept outside the database, unlike CrewAI's key beside its file. On Android, the session tokens must go in the Android Keystore, not a key file stored next to them.
 
 ### Decisions for Orchestrator
 
@@ -72,3 +86,39 @@ REA evidence: `ev_af4010323e8bc2942fbd77ceb2e0f6b5f07ac69c395d14aefe8e2685128516
 | Bind ciphertext to user and provider with authenticated data | Goes further than n8n, which suits many users sharing one database |
 | AES-256-GCM only, no legacy modes | No old data to support |
 | Phase 4: require encrypted LangGraph checkpoints, and reject unencrypted reads | LangGraph's default leaves this open |
+| Android: store session tokens with the Android Keystore | CrewAI's key beside its token file shows the trap |
+
+## Phase 1, step 7: account deletion
+
+### n8n
+
+Source read on 2026-11-06 at commit `6a021b7`: `UserService.deleteUser`, `UsersController`, `UserRepository.deleteAccount` and the public-API deletion DTO. This is current source, not the 2.46.5 package, so details may differ slightly from the shipped version.
+
+**Observed:**
+- **Admins delete users:** deletion goes through `DELETE /users/:id`, which requires the `user:delete` permission. A user can't delete themselves (`'Cannot delete your own user'`), and the instance owner can't be deleted at all.
+- **Choice of what happens to work:** with `transferId`, workflows and credentials move to another project first. Without it, they are deleted.
+- **Many steps, mostly outside one transaction:** owned workflows and credentials are deleted one at a time, then module data. Only the last step is in a transaction: removing the user's sign-in identities, personal project and user row. Database cascades handle the rest.
+- **Rows are really deleted:** there is no soft delete or grace period.
+- **After deletion:** a `user-deleted` event and an external `user.deleted` hook run, with whether data was moved or deleted.
+
+**Inferred:**
+- If the server stops partway through, some workflows or credentials may already be gone while the account still exists. Running it again would finish the job, but there is no single all-or-nothing step.
+- n8n is built for teams with an administrator. Orchestrator is for individuals, who must be able to delete their own account from inside the app, as Google Play requires for apps with sign-in.
+
+### LangGraph and CrewAI
+
+**Observed:** neither has user accounts. LangGraph has `delete_thread` and `prune` for saved state, see [capability-analysis.md](capability-analysis.md).
+
+**Inferred:** in phase 4, deleting an account must also delete that user's LangGraph threads and checkpoints, because they live outside our foreign keys.
+
+### Decisions for Orchestrator
+
+| Decision | Reason |
+|---|---|
+| A signed-in user deletes their own account; there are no admins in phase 1 | Individuals first, and Google Play requires in-app deletion |
+| One database transaction deletes the user row, and `ON DELETE CASCADE` removes keys and sessions | Already in migration `0001`; avoids n8n's partial-deletion risk |
+| Hard delete, no grace period | Simplest promise to keep, and matches the phase 1 goal "along with all its data" |
+| Confirm with a Google sign-in to the same account from the last 10 minutes, not just the session token | Deletion is permanent, and a stolen session token alone can't do it |
+| Sessions stop working straight after deletion, proven by a test | A deleted user's token must not keep working |
+| No transfer option | There is nothing shared to hand over |
+| Later phases: every new user-owned table cascades from `users`, and LangGraph threads are deleted alongside | Keeps deletion in one place as features grow |

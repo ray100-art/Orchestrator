@@ -1,16 +1,16 @@
-"""Sign-in, token refresh, sign-out and the current user."""
+"""Sign-in, token refresh, sign-out, the current user and account deletion."""
 
 import hmac
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +41,16 @@ class GoogleSignInRequest(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=256)
+
+
+class DeleteAccountRequest(BaseModel):
+    # A fresh Google ID token for the same account, as confirmation.
+    id_token: str = Field(min_length=1, max_length=8192)
+
+
+# How recent the confirming Google sign-in must be, and how far ahead a clock may run.
+DELETION_SIGN_IN_MAX_AGE = timedelta(minutes=10)
+_CLOCK_LEEWAY = timedelta(seconds=60)
 
 
 class TokenResponse(BaseModel):
@@ -203,3 +213,52 @@ async def log_out(session: CurrentSession, db: Database) -> None:
 async def read_current_user(session: CurrentSession, db: Database) -> UserResponse:
     user = await db.get_one(User, session.user_id)
     return UserResponse(id=user.id, email=user.email, name=user.name)
+
+
+def _not_confirmed() -> HTTPException:
+    # 403, not 401: the session is still fine, only the confirmation failed.
+    return HTTPException(
+        status.HTTP_403_FORBIDDEN, "Sign in with Google again to confirm deleting this account"
+    )
+
+
+@router.post(
+    "/me/delete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(limit_auth_attempts)],
+)
+async def delete_account(
+    body: DeleteAccountRequest, request: Request, session: CurrentSession, db: Database
+) -> None:
+    """Permanently delete the signed-in account and everything it owns.
+
+    A session token alone isn't enough: the person must also sign in with Google again, so a
+    stolen token can't be used to delete the account.
+    """
+    verifier = request.app.state.google_verifier
+    if verifier is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google sign-in isn't set up")
+    try:
+        identity = await verifier(body.id_token)
+    except InvalidGoogleToken:
+        raise _not_confirmed() from None
+    except GoogleUnavailable:
+        logger.error("Google's signing certificates could not be fetched")
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Deletion is temporarily unavailable"
+        ) from None
+
+    user = await db.get_one(User, session.user_id)
+    now = datetime.now(UTC)
+    if (
+        not hmac.compare_digest(identity.subject, user.google_subject)
+        or identity.issued_at is None
+        or not now - DELETION_SIGN_IN_MAX_AGE <= identity.issued_at <= now + _CLOCK_LEEWAY
+    ):
+        raise _not_confirmed()
+
+    # One statement in one transaction. The database's ON DELETE CASCADE removes the sessions
+    # and provider keys with the user, so a failure can't leave the account half deleted.
+    await db.execute(delete(User).where(User.id == user.id))
+    await db.commit()
+    logger.info("Deleted account %s", user.id)
