@@ -1,6 +1,6 @@
 package com.orchestrator.app.ui.settings
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.view.WindowManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -54,6 +55,8 @@ import com.orchestrator.app.ApiKeys
 import com.orchestrator.app.AppNavigator
 import com.orchestrator.app.Approvals
 import com.orchestrator.app.Usage
+import com.orchestrator.app.data.account.AccountController
+import com.orchestrator.app.data.account.AccountState
 import com.orchestrator.app.data.mock.KeyStatus
 import com.orchestrator.app.data.mock.MockState
 import com.orchestrator.app.data.mock.MockStore
@@ -73,7 +76,7 @@ import com.orchestrator.app.ui.theme.color
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(state: MockState, store: MockStore, nav: AppNavigator) {
+fun SettingsScreen(state: MockState, store: MockStore, preview: Boolean, nav: AppNavigator) {
   AppScaffold(
     title = "Settings",
     actions = { ApprovalsBell(state.pendingApprovals.size) { nav.go(Approvals) } },
@@ -91,23 +94,29 @@ fun SettingsScreen(state: MockState, store: MockStore, nav: AppNavigator) {
         }
       }
       item { SettingsRow("Account", "Sign out or delete your account") { nav.go(Account) } }
-      item { SectionHeader("Preview controls") }
-      item {
-        ListItem(
-          headlineContent = { Text("Pretend to be offline") },
-          supportingContent = { Text("See how the app behaves with no connection.") },
-          trailingContent = {
-            Switch(
-              checked = state.offline,
-              onCheckedChange = store::setOffline,
-              modifier = Modifier.semantics { contentDescription = "Pretend to be offline" },
-            )
-          },
-        )
+      if (preview) {
+        item { SectionHeader("Preview controls") }
+        item {
+          ListItem(
+            headlineContent = { Text("Pretend to be offline") },
+            supportingContent = { Text("See how the app behaves with no connection.") },
+            trailingContent = {
+              Switch(
+                checked = state.offline,
+                onCheckedChange = store::setOffline,
+                modifier = Modifier.semantics { contentDescription = "Pretend to be offline" },
+              )
+            },
+          )
+        }
       }
       item {
         SampleNotice(
-          "Everything here is sample data held on this phone. Replies, agents and imports are simulated.",
+          if (preview) {
+            "Everything here is sample data held on this phone. Replies, agents and imports are simulated."
+          } else {
+            "Your account and API keys are real. Chats, agents, automations, imports and usage are still sample data."
+          },
           Modifier.fillMaxWidth().padding(16.dp),
         )
       }
@@ -134,8 +143,12 @@ private val KeyStatus.tone: PillTone
     }
 
 @Composable
-fun ApiKeysScreen(state: MockState, store: MockStore, nav: AppNavigator) {
+fun ApiKeysScreen(account: AccountState, controller: AccountController, nav: AppNavigator) {
+  val scope = rememberCoroutineScope()
   var deleting by remember { mutableStateOf<Provider?>(null) }
+  var deleteError by remember { mutableStateOf<String?>(null) }
+  // Without the list, "No key added" could be wrong, so offer a retry instead.
+  val listUnknown = account.keys.isEmpty() && (account.loading || account.loadError != null)
 
   AppScaffold(title = "API keys", onBack = nav::back) { padding ->
     LazyColumn(
@@ -149,15 +162,38 @@ fun ApiKeysScreen(state: MockState, store: MockStore, nav: AppNavigator) {
           style = MaterialTheme.typography.bodyMedium,
         )
       }
-      items(Provider.entries, key = { it.name }) { provider ->
-        val key = state.keys.firstOrNull { it.provider == provider }
-        KeyCard(
-          provider = provider,
-          key = key,
-          store = store,
-          onAdd = { nav.go(AddKey(provider)) },
-          onDelete = { deleting = provider },
-        )
+      deleteError?.let { message ->
+        item { Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+      }
+      account.loadError?.let { message ->
+        item {
+          Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+          TextButton(onClick = { scope.launch { controller.refresh() } }, enabled = !account.loading) {
+            Text("Try again")
+          }
+        }
+      }
+      if (listUnknown) {
+        if (account.loading) {
+          item {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+              CircularProgressIndicator(Modifier.semantics { contentDescription = "Loading your keys" })
+            }
+          }
+        }
+      } else {
+        items(Provider.entries, key = { it.name }) { provider ->
+          KeyCard(
+            provider = provider,
+            key = account.keys.firstOrNull { it.provider == provider },
+            controller = controller,
+            onAdd = { nav.go(AddKey(provider)) },
+            onDelete = {
+              deleteError = null
+              deleting = provider
+            },
+          )
+        }
       }
     }
   }
@@ -170,8 +206,8 @@ fun ApiKeysScreen(state: MockState, store: MockStore, nav: AppNavigator) {
       confirmButton = {
         TextButton(
           onClick = {
-            store.deleteKey(provider)
             deleting = null
+            scope.launch { deleteError = controller.deleteKey(provider) }
           }
         ) {
           Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -186,7 +222,7 @@ fun ApiKeysScreen(state: MockState, store: MockStore, nav: AppNavigator) {
 private fun KeyCard(
   provider: Provider,
   key: ProviderKey?,
-  store: MockStore,
+  controller: AccountController,
   onAdd: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -224,8 +260,12 @@ private fun KeyCard(
               checking = true
               error = null
               scope.launch {
-                val result = store.recheckKey(provider)
-                error = (result as? SaveKeyResult.Failed)?.message
+                error =
+                  when (val result = controller.recheckKey(provider)) {
+                    is SaveKeyResult.Saved -> null
+                    is SaveKeyResult.Rejected -> result.message
+                    is SaveKeyResult.Failed -> result.message
+                  }
                 checking = false
               }
             },
@@ -247,7 +287,7 @@ private fun KeyCard(
 /** Stops screenshots and the app-switcher preview from capturing what's on screen. */
 @Composable
 private fun BlockScreenshots() {
-  val activity = LocalContext.current as? Activity
+  val activity = LocalActivity.current
   DisposableEffect(activity) {
     activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
@@ -255,7 +295,7 @@ private fun BlockScreenshots() {
 }
 
 @Composable
-fun AddKeyScreen(provider: Provider, store: MockStore, nav: AppNavigator) {
+fun AddKeyScreen(provider: Provider, preview: Boolean, controller: AccountController, nav: AppNavigator) {
   BlockScreenshots()
   // Deliberately not saved across rotation or process death, so a key is never written to saved state.
   var key by remember { mutableStateOf("") }
@@ -300,7 +340,7 @@ fun AddKeyScreen(provider: Provider, store: MockStore, nav: AppNavigator) {
             checking = true
             error = null
             scope.launch {
-              val result = store.saveKey(provider, key)
+              val result = controller.saveKey(provider, key)
               checking = false
               when (result) {
                 is SaveKeyResult.Saved -> {
@@ -321,9 +361,17 @@ fun AddKeyScreen(provider: Provider, store: MockStore, nav: AppNavigator) {
           }
         }
       }
-      SampleNotice(
-        "This is a preview, so please use a made-up key. Any text of 12 or more characters works. Include “bad” to see a rejection, or “unclear” to see an unchecked key. Only the last four characters are kept.",
-      )
+      if (preview) {
+        SampleNotice(
+          "This is a preview, so please use a made-up key. Any text of 12 or more characters works. Include “bad” to see a rejection, or “unclear” to see an unchecked key. Only the last four characters are kept.",
+        )
+      } else {
+        Text(
+          "Your key is sent once to be checked with ${provider.label}, then stored encrypted on the server. It's never kept on this phone.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
     }
   }
 }
@@ -381,26 +429,53 @@ fun UsageScreen(state: MockState, store: MockStore, nav: AppNavigator) {
 }
 
 @Composable
-fun AccountScreen(store: MockStore, nav: AppNavigator) {
+fun AccountScreen(account: AccountState, controller: AccountController, nav: AppNavigator) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   var confirmDelete by remember { mutableStateOf(false) }
+  var working by remember { mutableStateOf(false) }
+  var error by remember { mutableStateOf<String?>(null) }
+
   AppScaffold(title = "Account", onBack = nav::back) { padding ->
     Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Text("Sample Person", style = MaterialTheme.typography.titleLarge)
-      Text(
-        "sample@example.com",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-      OutlinedButton(
-        onClick = {
-          store.reset()
-          nav.signedOut()
+      val user = account.user
+      when {
+        user != null -> {
+          user.name?.let { Text(it, style = MaterialTheme.typography.titleLarge) }
+          Text(
+            user.email,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
+        account.loading -> CircularProgressIndicator(Modifier.semantics { contentDescription = "Loading your account" })
+        else -> {
+          account.loadError?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+          }
+          TextButton(onClick = { scope.launch { controller.refresh() } }) { Text("Try again") }
+        }
+      }
+      error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+      OutlinedButton(
+        enabled = !working,
+        onClick = {
+          working = true
+          error = null
+          scope.launch {
+            controller.signOut()
+            working = false
+          }
+        },
       ) {
         Text("Sign out")
       }
       Button(
-        onClick = { confirmDelete = true },
+        enabled = !working,
+        onClick = {
+          error = null
+          confirmDelete = true
+        },
         colors =
           ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.error,
@@ -409,19 +484,30 @@ fun AccountScreen(store: MockStore, nav: AppNavigator) {
       ) {
         Text("Delete account")
       }
-      SampleNotice("In this preview, both buttons just return to the start with fresh sample data.")
+      if (working) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+      if (account.preview) {
+        SampleNotice("In this preview, both buttons just return to the start with fresh sample data.")
+      }
     }
   }
   if (confirmDelete) {
     AlertDialog(
       onDismissRequest = { confirmDelete = false },
       title = { Text("Delete your account?") },
-      text = { Text("This permanently deletes your account, chats, agents, automations and API keys. It can't be undone.") },
+      text = {
+        Text(
+          "This permanently deletes your account, chats, agents, automations and API keys. It can't be undone. Google will ask you to confirm it's you."
+        )
+      },
       confirmButton = {
         TextButton(
           onClick = {
-            store.reset()
-            nav.signedOut()
+            confirmDelete = false
+            working = true
+            scope.launch {
+              error = controller.deleteAccount(context)
+              working = false
+            }
           }
         ) {
           Text("Delete everything", color = MaterialTheme.colorScheme.error)

@@ -1,8 +1,16 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
+
+// The Web client ID from Google Cloud. Not secret, but set per developer until step 4 is finished.
+val googleWebClientId: String =
+  Properties()
+    .apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
+    .getProperty("orchestrator.googleWebClientId", "")
 
 android {
   namespace = "com.orchestrator.app"
@@ -13,10 +21,17 @@ android {
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
   }
 
   buildTypes {
+    debug {
+      // The emulator's address for this computer. Plain HTTP is allowed for this address only.
+      buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8000/\"")
+    }
     release {
+      // No hosting has been chosen yet, so release builds can't reach a server.
+      buildConfigField("String", "API_BASE_URL", "\"https://api.orchestrator.invalid/\"")
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
@@ -28,7 +43,7 @@ android {
   buildFeatures {
     compose = true
     aidl = false
-    buildConfig = false
+    buildConfig = true
     shaders = false
   }
 
@@ -62,6 +77,17 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
+  // Networking
+  implementation(libs.retrofit)
+  implementation(libs.retrofit.converter.serialization)
+  implementation(libs.okhttp)
+  implementation(libs.kotlinx.serialization.json)
+
+  // Google sign-in
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.google.id)
+
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests
@@ -71,6 +97,7 @@ dependencies {
   // Local tests: jUnit, coroutines, Android runner
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation(libs.okhttp.mockwebserver)
 
   // Instrumented tests: jUnit rules and runners
   androidTestImplementation(libs.androidx.test.core)

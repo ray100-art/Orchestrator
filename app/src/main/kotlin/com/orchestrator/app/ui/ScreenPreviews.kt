@@ -1,5 +1,11 @@
 package com.orchestrator.app.ui
 
+import android.content.Context
+import com.orchestrator.app.data.account.AccountController
+import com.orchestrator.app.data.account.AccountState
+import com.orchestrator.app.data.account.GoogleAuth
+import com.orchestrator.app.data.account.GoogleAuthResult
+import com.orchestrator.app.data.account.PreviewGateway
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,9 +47,36 @@ private fun PreviewHost(content: @Composable (MockState, MockStore, AppNavigator
   OrchestratorTheme { content(state, store, nav) }
 }
 
+private object NoGoogle : GoogleAuth {
+  override val available = false
+
+  override suspend fun idToken(context: Context) = GoogleAuthResult.Cancelled
+}
+
+/** Gives a preview an account on sample data. */
+@Composable
+private fun AccountPreviewHost(content: @Composable (AccountState, AccountController, AppNavigator) -> Unit) {
+  val scope = rememberCoroutineScope()
+  val nav = remember { AppNavigator(mutableListOf<NavKey>()) }
+  val controller = remember {
+    val gateway = PreviewGateway(MockStore(scope))
+    AccountController(gateway, gateway, NoGoogle, scope, startSignedIn = false).apply { startPreview() }
+  }
+  val account by controller.state.collectAsState()
+  OrchestratorTheme { content(account, controller, nav) }
+}
+
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun SignInPreview() = OrchestratorTheme { SignInScreen(onSignedIn = {}) }
+private fun SignInPreview() = OrchestratorTheme {
+  SignInScreen(
+    notice = null,
+    googleAvailable = true,
+    previewAvailable = true,
+    onSignIn = { null },
+    onPreview = {},
+  )
+}
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
@@ -95,15 +128,15 @@ private fun ImportPreview() = PreviewHost { state, store, nav -> ImportScreen(st
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun SettingsPreview() = PreviewHost { state, store, nav -> SettingsScreen(state, store, nav) }
+private fun SettingsPreview() = PreviewHost { state, store, nav -> SettingsScreen(state, store, preview = true, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun ApiKeysPreview() = PreviewHost { state, store, nav -> ApiKeysScreen(state, store, nav) }
+private fun ApiKeysPreview() = AccountPreviewHost { account, controller, nav -> ApiKeysScreen(account, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun AddKeyPreview() = PreviewHost { _, store, nav -> AddKeyScreen(Provider.GEMINI, store, nav) }
+private fun AddKeyPreview() = AccountPreviewHost { _, controller, nav -> AddKeyScreen(Provider.GEMINI, preview = true, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
@@ -111,7 +144,7 @@ private fun UsagePreview() = PreviewHost { state, store, nav -> UsageScreen(stat
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun AccountPreview() = PreviewHost { _, store, nav -> AccountScreen(store, nav) }
+private fun AccountPreview() = AccountPreviewHost { account, controller, nav -> AccountScreen(account, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true, uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES)
 @Composable

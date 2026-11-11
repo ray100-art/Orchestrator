@@ -25,7 +25,7 @@ class MockFlowsTest {
   @Before
   fun signIn() {
     rule.setContent { OrchestratorTheme { MainNavigation() } }
-    rule.onNodeWithText("Continue with Google").performClick()
+    rule.onNodeWithText("Preview with sample data").performClick()
     waitForText("New chat")
   }
 

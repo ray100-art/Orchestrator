@@ -400,6 +400,9 @@ class MockStore(private val scope: CoroutineScope) {
 
   // API keys
 
+  /** Lets the sample chat screens see which providers really have keys. */
+  fun setKeys(keys: List<ProviderKey>) = _state.update { it.copy(keys = keys) }
+
   /**
    * Follows the real endpoint's rules. A rejected key isn't saved, and a key the provider gives no
    * clear answer on is saved as unchecked. Type "bad" or "unclear" in a key to see those outcomes.
