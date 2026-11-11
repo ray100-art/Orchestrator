@@ -1,7 +1,7 @@
 # Phase 2 plan: unified chat
 
 Date: 2026-11-11
-Status: draft, waiting for approval.
+Status: approved on 2026-11-11, with both recommended decisions below.
 
 Based on [capability-analysis.md](capability-analysis.md) (build order item 2) and [phase-1-plan.md](phase-1-plan.md).
 
@@ -99,9 +99,9 @@ Each step ends with passing tests. Provider tests use recorded fake streams, nev
 **Before step 1**
 - Merge PRs #4 to #7, so phase 2 starts from one up-to-date `main`. Chat depends on both the key vault in #4 and #5, and the app's networking in #7.
 
-**Decisions** (recommendations in bold)
-- Chat text at rest: **rely on encrypted database storage from the hosting provider for now**, or encrypt each message like API keys. Per-message encryption protects more if the database leaks, but makes the search planned for phase 3 much harder and slower.
-- Default models: **the newest mid-priced model of each provider**, so a first chat is good without being expensive. You can change them per chat.
+**Decisions** (made on 2026-11-11)
+- Chat text at rest: **rely on encrypted database storage from the hosting provider for now**, rather than encrypting each message like API keys. Per-message encryption would protect more if the database leaked, but would make the search planned for phase 3 much harder and slower. Revisit when hosting is chosen.
+- Default models: **the newest mid-priced model of each provider**, so a first chat is good without being expensive. People can change the model per chat.
 
 **Before step 7**
 - The same test API keys as phase 1, step 10. Enter them only in the app or a local `.env` file, not in this chat.
