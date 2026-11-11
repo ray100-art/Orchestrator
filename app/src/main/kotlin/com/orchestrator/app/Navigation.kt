@@ -206,7 +206,7 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
           entry<Agents> { AgentsScreen(state, nav) }
           entry<Automations> { AutomationsScreen(state, store, nav) }
           entry<Library> { LibraryScreen(state, store, nav) }
-          entry<Settings> { SettingsScreen(state, store, account.preview, nav) }
+          entry<Settings> { SettingsScreen(state, store, account, nav) }
           entry<ChatDetail> { ChatDetailScreen(it.chatId, state, store, nav) }
           entry<Compare> { CompareScreen(it.prompt, state, store, nav) }
           entry<AgentDetail> { AgentDetailScreen(it.agentId, state, store, nav) }

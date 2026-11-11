@@ -128,7 +128,16 @@ private fun ImportPreview() = PreviewHost { state, store, nav -> ImportScreen(st
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun SettingsPreview() = PreviewHost { state, store, nav -> SettingsScreen(state, store, preview = true, nav) }
+private fun SettingsPreview() = PreviewHost { state, store, nav ->
+  val account =
+    AccountState(
+      signedIn = true,
+      preview = true,
+      user = com.orchestrator.app.data.account.AccountUser("Sample Person", "sample@example.com"),
+      keys = state.keys,
+    )
+  SettingsScreen(state, store, account, nav)
+}
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
