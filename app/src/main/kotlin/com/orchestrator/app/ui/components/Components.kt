@@ -7,9 +7,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -188,6 +204,101 @@ fun MissingItem(title: String, onBack: () -> Unit) {
       "This is no longer here",
       "Sample items you added disappear when the app restarts.",
       Modifier.padding(padding),
+    )
+  }
+}
+
+enum class MessageTone { ERROR, INFO, SUCCESS }
+
+/**
+ * A tinted message with an icon, such as an error or a notice. Screen readers announce it when it
+ * appears, so nobody misses that something changed.
+ */
+@Composable
+fun InlineMessage(
+  text: String,
+  tone: MessageTone,
+  modifier: Modifier = Modifier,
+  action: (@Composable () -> Unit)? = null,
+) {
+  val colors = MaterialTheme.colorScheme
+  val (container, content, icon) =
+    when (tone) {
+      MessageTone.ERROR -> Triple(colors.errorContainer, colors.onErrorContainer, Icons.Outlined.ErrorOutline)
+      MessageTone.INFO -> Triple(colors.surfaceContainerHigh, colors.onSurface, Icons.Outlined.Info)
+      MessageTone.SUCCESS ->
+        Triple(colors.secondaryContainer, colors.onSecondaryContainer, Icons.Outlined.CheckCircle)
+    }
+  Surface(
+    modifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    color = container,
+    contentColor = content,
+    shape = RoundedCornerShape(12.dp),
+  ) {
+    Row(
+      Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+      Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(end = 8.dp))
+      action?.invoke()
+    }
+  }
+}
+
+/** Full-width primary button that keeps a readable label while it works. */
+@Composable
+fun LoadingButton(
+  text: String,
+  busyText: String,
+  busy: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  outlined: Boolean = false,
+  colors: ButtonColors? = null,
+  icon: ImageVector? = null,
+) {
+  val label: @Composable RowScope.() -> Unit = {
+    if (busy) {
+      CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+      Spacer(Modifier.width(10.dp))
+      Text(busyText)
+    } else {
+      icon?.let {
+        Icon(it, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+      }
+      Text(text)
+    }
+  }
+  val sized = modifier.fillMaxWidth().heightIn(min = 52.dp)
+  if (outlined) {
+    OutlinedButton(onClick = onClick, enabled = enabled && !busy, modifier = sized, content = label)
+  } else {
+    Button(
+      onClick = onClick,
+      enabled = enabled && !busy,
+      modifier = sized,
+      colors = colors ?: ButtonDefaults.buttonColors(),
+      content = label,
+    )
+  }
+}
+
+/** A round avatar with the first letter of a name. */
+@Composable
+fun InitialAvatar(name: String, size: Dp = 48.dp) {
+  Box(
+    modifier = Modifier.size(size).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(
+      name.trim().firstOrNull()?.uppercase() ?: "?",
+      color = MaterialTheme.colorScheme.onPrimaryContainer,
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.SemiBold,
     )
   }
 }

@@ -1,5 +1,8 @@
 package com.orchestrator.app
 
+import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -22,12 +25,13 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -35,6 +39,12 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import com.orchestrator.app.data.account.AccountController
+import com.orchestrator.app.data.account.ApiAccountGateway
+import com.orchestrator.app.data.account.CredentialManagerGoogleAuth
+import com.orchestrator.app.data.account.KeystoreTokenStore
+import com.orchestrator.app.data.account.PreviewGateway
+import com.orchestrator.app.data.account.createApi
 import com.orchestrator.app.data.mock.MockStore
 import com.orchestrator.app.ui.agents.AgentDetailScreen
 import com.orchestrator.app.ui.agents.AgentsScreen
@@ -55,9 +65,49 @@ import com.orchestrator.app.ui.settings.SettingsScreen
 import com.orchestrator.app.ui.settings.UsageScreen
 import com.orchestrator.app.ui.signin.SignInScreen
 
-/** Keeps the sample data alive across screen rotation. */
-class MockViewModel : ViewModel() {
+/** Keeps the session and the sample data alive across screen rotation. */
+class AppViewModel(application: Application) : AndroidViewModel(application) {
   val store = MockStore(viewModelScope)
+  private val tokens = KeystoreTokenStore(application)
+  val account =
+    AccountController(
+      gateway = ApiAccountGateway(createApi(BuildConfig.API_BASE_URL, tokens), tokens),
+      previewGateway = PreviewGateway(store),
+      google = CredentialManagerGoogleAuth(BuildConfig.GOOGLE_WEB_CLIENT_ID),
+      scope = viewModelScope,
+      startSignedIn = tokens.load() != null,
+      onRealKeys = store::setKeys,
+    )
+
+  private val connectivity = application.getSystemService(ConnectivityManager::class.java)
+  private val networkCallback =
+    object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) = reportConnection(online = true)
+
+      override fun onLost(network: Network) = reportConnection(online = false)
+    }
+
+  init {
+    reportConnection(connectivity.activeNetwork != null)
+    connectivity.registerDefaultNetworkCallback(networkCallback)
+  }
+
+  /** In the preview, the offline switch in Settings decides instead. */
+  private fun reportConnection(online: Boolean) {
+    if (!account.state.value.preview) store.setOffline(!online)
+  }
+
+  fun startPreview() {
+    store.setOffline(false)
+    account.startPreview()
+  }
+
+  fun resetSampleData() {
+    store.reset()
+    reportConnection(connectivity.activeNetwork != null)
+  }
+
+  override fun onCleared() = connectivity.unregisterNetworkCallback(networkCallback)
 }
 
 class AppNavigator(private val backStack: MutableList<NavKey>) {
@@ -99,13 +149,27 @@ private val tabItems =
   )
 
 @Composable
-fun MainNavigation(viewModel: MockViewModel = viewModel()) {
-  val backStack = rememberNavBackStack(SignIn)
+fun MainNavigation(viewModel: AppViewModel = viewModel()) {
+  val controller = viewModel.account
+  val account by controller.state.collectAsStateWithLifecycle()
+  val start: NavKey = if (account.signedIn) Chats else SignIn
+  val backStack = rememberNavBackStack(start)
   val nav = remember(backStack) { AppNavigator(backStack) }
   val store = viewModel.store
   val state by store.state.collectAsStateWithLifecycle()
   val current = backStack.lastOrNull()
   val showTabs = current in MainTabs
+
+  // The session can end from anywhere, such as when a refresh is refused.
+  LaunchedEffect(account.signedIn) {
+    val top = backStack.lastOrNull()
+    if (account.signedIn && top == SignIn) {
+      nav.switchTab(Chats)
+    } else if (!account.signedIn && top != SignIn) {
+      viewModel.resetSampleData()
+      nav.signedOut()
+    }
+  }
 
   Column(Modifier.fillMaxSize()) {
     if (state.offline && current != SignIn) {
@@ -129,12 +193,20 @@ fun MainNavigation(viewModel: MockViewModel = viewModel()) {
       onBack = { nav.back() },
       entryProvider =
         entryProvider {
-          entry<SignIn> { SignInScreen(onSignedIn = { nav.switchTab(Chats) }) }
+          entry<SignIn> {
+            SignInScreen(
+              notice = account.signInNotice,
+              googleAvailable = controller.google.available,
+              previewAvailable = BuildConfig.DEBUG,
+              onSignIn = controller::signIn,
+              onPreview = viewModel::startPreview,
+            )
+          }
           entry<Chats> { ChatsScreen(state, store, nav) }
           entry<Agents> { AgentsScreen(state, nav) }
           entry<Automations> { AutomationsScreen(state, store, nav) }
           entry<Library> { LibraryScreen(state, store, nav) }
-          entry<Settings> { SettingsScreen(state, store, nav) }
+          entry<Settings> { SettingsScreen(state, store, account, nav) }
           entry<ChatDetail> { ChatDetailScreen(it.chatId, state, store, nav) }
           entry<Compare> { CompareScreen(it.prompt, state, store, nav) }
           entry<AgentDetail> { AgentDetailScreen(it.agentId, state, store, nav) }
@@ -143,10 +215,10 @@ fun MainNavigation(viewModel: MockViewModel = viewModel()) {
           entry<AutomationDetail> { AutomationDetailScreen(it.automationId, state, store, nav) }
           entry<NewAutomation> { NewAutomationScreen(it.request, store, nav) }
           entry<ImportChats> { ImportScreen(state, store, nav) }
-          entry<ApiKeys> { ApiKeysScreen(state, store, nav) }
-          entry<AddKey> { AddKeyScreen(it.provider, store, nav) }
+          entry<ApiKeys> { ApiKeysScreen(account, controller, nav) }
+          entry<AddKey> { AddKeyScreen(it.provider, account.preview, controller, nav) }
           entry<Usage> { UsageScreen(state, store, nav) }
-          entry<Account> { AccountScreen(store, nav) }
+          entry<Account> { AccountScreen(account, controller, nav) }
         },
     )
 

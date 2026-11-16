@@ -25,7 +25,7 @@ class MockFlowsTest {
   @Before
   fun signIn() {
     rule.setContent { OrchestratorTheme { MainNavigation() } }
-    rule.onNodeWithText("Continue with Google").performClick()
+    rule.onNodeWithText("Preview with sample data").performClick()
     waitForText("New chat")
   }
 
@@ -77,14 +77,14 @@ class MockFlowsTest {
     waitForText("Add key")
     rule.onNodeWithText("Add key").performClick()
 
-    waitForText("Paste your Gemini API key")
+    waitForText("Add your Gemini key")
     rule.onNodeWithText("API key").performTextInput("bad-key-1234567890")
     rule.onNodeWithText("Check and save").performClick()
     waitForText("Gemini rejected this key")
 
     rule.onNode(hasSetTextAction()).performTextReplacement("a-working-key-EFGH")
     rule.onNodeWithText("Check and save").performClick()
-    waitForText("Ends in EFGH")
+    waitForText("•••• EFGH")
   }
 
   @Test
