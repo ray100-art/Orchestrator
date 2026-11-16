@@ -32,6 +32,7 @@ from orchestrator_api.provider_streams import (
     TextPiece,
     Usage,
 )
+from orchestrator_api.rate_limit import RateLimiter
 
 KEY = "MARKER-chat-key-1234"
 SECRET_TEXT = "MARKER-private-question"
@@ -594,6 +595,8 @@ def test_replies_at_once_are_limited_per_person(client: TestClient, test_databas
 
 
 def test_sending_is_rate_limited(client: TestClient) -> None:
+    # A frozen clock, so a slow machine can't let early sends drop out of the window.
+    client.app.state.chat_rate_limiter = RateLimiter(limit=20, window_seconds=60, clock=lambda: 0.0)
     headers = sign_in(client)
     chat = new_chat(client, headers)
     statuses = [send(client, headers, chat["id"]).status_code for _ in range(21)]
