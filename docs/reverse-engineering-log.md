@@ -18,6 +18,9 @@ n8n is studied for capabilities and design ideas only. Its code must not be copi
 | `n8n-core` | 2.46.5 | `9E7F1199D1E942B17011933688C5D053D944C92B10955C33D863555177E26CF9` |
 | LangGraph source | commit `ec72ddf3c28f` | not applicable |
 | CrewAI source | commit `45e141a45e6e` | not applicable |
+| `n8n` Chat Hub source (phase 2) | tag `n8n@2.46.5`, commit `e78ad8c` | not applicable |
+| LangGraph source (phase 2) | commit `02f2c2e` | not applicable |
+| CrewAI source (phase 2) | commit `758b2c1` | not applicable |
 
 Packages were downloaded with install scripts disabled and were never executed. REA parsed them as inert text, so nothing below shows runtime behaviour.
 
@@ -122,3 +125,95 @@ Source read on 2026-11-06 at commit `6a021b7`: `UserService.deleteUser`, `UsersC
 | Sessions stop working straight after deletion, proven by a test | A deleted user's token must not keep working |
 | No transfer option | There is nothing shared to hand over |
 | Later phases: every new user-owned table cascades from `users`, and LangGraph threads are deleted alongside | Keeps deletion in one place as features grow |
+
+## Phase 2: chat
+
+This study was done on 2026-11-16, after steps 2 to 4 (provider adapters, chat API, models list) had already been built. It should have come first. The tables at the end say what changes because of it.
+
+Sources were read at the release tag or commit listed under Targets. Nothing was run.
+
+### n8n Chat Hub
+
+Read in `packages/cli/src/modules/chat-hub` and `packages/@n8n/api-types/src/chat-hub.ts`.
+
+**Observed, how replies reach the screen:**
+- Sending a message returns `{status: 'streaming'}` at once. The reply is produced on the server as a workflow execution. Its pieces go to every open window of that user over n8n's WebSocket push, not over the request.
+- Each piece carries a `sequenceNumber`. Recent pieces are kept for `streamStateTtl` seconds, up to `maxBufferedChunks`, with the oldest dropped first. They're kept in memory, or in Redis when there are several servers. `POST /conversations/:id/reconnect?lastSequence=n` returns what was missed.
+- Stop is its own request, `POST .../messages/:id/stop`. It stops the execution and marks the message `cancelled`. Closing the window doesn't stop a reply.
+- Statuses are `success`, `error`, `running`, `cancelled` and `waiting`.
+
+**Observed, how conversations are stored:**
+- Each message has `previousMessageId`. A regenerated reply also has `retryOfMessageId`, and an edited message has `revisionOfMessageId`. This is a tree, like ours.
+- Only the person's own messages can be edited (`'Editing AI messages is not supported'`).
+- The browser creates the message ID and the conversation ID (both UUIDs) and says which message the new one follows. The server doesn't record which version is being shown; the browser decides which branch to continue.
+- The request schema puts no length limit on message text.
+
+**Observed, errors:** when a reply fails before any text, the execution's error text is saved as the reply's content and pushed to the browser. That text can be the provider's own message.
+
+**Observed, titles:** a separate workflow asks the chosen model to write the title, using the person's credential.
+
+**Observed, model lists:**
+- Each provider is asked in parallel, and one failing doesn't hide the others.
+- Every failure gives the same text, `'Could not retrieve models. Verify credentials.'`
+- Nothing is cached.
+- The Google list drops only names containing `embedding`.
+
+**Observed, long chats:** by default only the last 20 messages are sent (`DEFAULT_CONTEXT_WINDOW_LENGTH`). A token cap also comes from a hand-written table of models, which the file describes as "a snapshot of model capabilities as of October 2025". Models that aren't in the table get no cap.
+
+**Inferred:**
+- Keeping the reply on the server means a dropped connection doesn't lose it. This matters more on a phone than in a browser, because switching apps or changing network is normal there.
+- Saving the provider's error text as the reply shows people wording the product doesn't control, and it can't be translated.
+- The 20-message window silently drops earlier parts of a conversation without telling the person. The token table goes out of date as models change.
+- Titles written by the model cost the person money on every new chat.
+
+### LangGraph
+
+**Observed (`types.py`):** the stream modes are `values`, `updates`, `checkpoints`, `tasks`, `debug`, `messages` (model output piece by piece, with metadata) and `custom`.
+
+**Observed (`stream/_types.py`):** the newer stream protocol gives every event a `seq` number from one counter, and says to order events by `seq`, not by time.
+
+**Observed (`errors.py`, `pregel/_runner.py`):**
+- Cancellation started by the framework is treated as quiet tear-down.
+- A node that raises `CancelledError` itself gets `NodeCancelledError` instead, so the run reports an error rather than silently succeeding.
+- `NodeTimeoutError` covers both an idle timeout and a total run timeout.
+
+**Inferred:** in phase 4, agent runs should be streamed in `messages` mode for the text, with `tasks` for progress. LangGraph numbers its events as n8n does, so a reconnecting app can ask for what it missed.
+
+### CrewAI
+
+**Observed (`llms/retry.py`):** a rate-limit error gets up to 3 attempts in total.
+- The wait follows the provider's `Retry-After` when there is one. Otherwise it starts at 1 s and doubles, up to 8 s, with 20% jitter.
+- A `Retry-After` value has no upper limit.
+
+**Observed (`utilities/exceptions/context_window_exceeding_exception.py`):** a "conversation too long" failure is recognised by phrases in the error text, such as `context_length_exceeded`, `maximum context length` and `input is too long`.
+
+**Observed (`llms/context_window.py`):** 85% of a model's context window is treated as usable. When a conversation is too long, older messages are summarised by further model calls, in parallel chunks.
+
+**Observed (`llms/_finish_reason_utils.py`):** each provider's way of saying why a reply ended is read separately, because they differ.
+
+**Inferred:** summarising keeps a long conversation going, but each summary is another paid call on the person's key. The provider's exact wording of "too long" also isn't a stable contract.
+
+### Compared with what Orchestrator built
+
+| Area | Orchestrator now | Seen elsewhere | Result |
+|---|---|---|---|
+| Error wording | Fixed codes, worded by the app | n8n shows the provider's text | Keep ours |
+| Branches | The server records which version is shown, so every device agrees | n8n leaves it to the browser | Keep ours |
+| Message length | 32,000 characters, NUL rejected | n8n has no limit | Keep ours |
+| Titles | First line, cut to 60 characters, free | n8n pays for a model call | Keep ours. A model-written title could be an option later |
+| Model lists | Cached for 10 minutes, a code per provider, stricter filters | n8n has no cache and one vague message | Keep ours |
+| Why a reply ended | Read per provider, `cut_short` when the length limit was hit | CrewAI does the same | Keep ours |
+| Leaving the app mid-reply | The connection closes, so the reply stops and is saved as stopped | n8n keeps generating and lets the app catch up by sequence number | **Gap** |
+| Sending again after a network drop | The server creates the ID, so a resent message is saved twice | In n8n the browser creates the IDs | **Gap** |
+| Conversation too long for the model | Everything is sent, and the provider's refusal arrives as a general `request_rejected` | n8n trims silently; CrewAI summarises at extra cost | **Gap** |
+| Provider busy (429) | Shown at once as `rate_limited` | CrewAI waits and retries up to 3 times | Leave as is: the person can tap Retry, and nothing is spent in their name without them |
+
+### Decisions for Orchestrator
+
+| Decision | Reason |
+|---|---|
+| Keep a reply running when the app disconnects, with a separate Stop request and a way to catch up by sequence number (proposed, needs approval) | A phone loses its connection whenever the person switches apps or networks, and today that stops the reply. n8n and LangGraph both number their events for this |
+| Let the app send its own message ID, and treat a repeat of the same ID as the same message (proposed, needs approval) | Mobile networks drop requests after the server has acted, and a retry must not save the message twice |
+| Add a `chat_too_long` code instead of trimming or summarising (proposed, needs approval). Recognise it from each provider's own error code where one exists, and from its text otherwise | The person is told plainly and can start a new chat or pick a larger model. Nothing is dropped without their knowledge, and nothing is spent on summaries |
+| No automatic retry when a provider is busy | Keeps cost and waiting under the person's control; the app offers Retry |
+| Phase 4: stream agents in LangGraph `messages` mode, with `tasks` for progress, using the same event numbering | One way of streaming for chats and agents |
