@@ -4,7 +4,9 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Response, status
+from fastapi import FastAPI, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -14,6 +16,9 @@ from orchestrator_api.config import Settings
 from orchestrator_api.database import create_engine
 from orchestrator_api.google_auth import GoogleVerifier, create_google_verifier
 from orchestrator_api.logging_config import configure_logging
+from orchestrator_api.provider_checks import KeyChecker, create_key_checker
+from orchestrator_api.provider_keys import router as provider_keys_router
+from orchestrator_api.rate_limit import RateLimiter
 from orchestrator_api.vault import Vault, parse_master_keys
 
 logger = logging.getLogger(__name__)
@@ -38,6 +43,7 @@ def create_app(
     settings: Settings | None = None,
     database_check: DatabaseCheck | None = None,
     google_verifier: GoogleVerifier | None = None,
+    key_checker: KeyChecker | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     configure_logging()
@@ -69,7 +75,20 @@ def create_app(
     if google_verifier is None and settings.google_client_id:
         google_verifier = create_google_verifier(settings.google_client_id)
     app.state.google_verifier = google_verifier
+    app.state.key_checker = key_checker or create_key_checker()
+    app.state.auth_rate_limiter = RateLimiter(limit=20, window_seconds=60)
+    app.state.key_rate_limiter = RateLimiter(limit=10, window_seconds=60)
     app.include_router(auth_router)
+    app.include_router(provider_keys_router)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_failed(_: Request, error: RequestValidationError) -> JSONResponse:
+        # FastAPI's default repeats the submitted value, which could be an API key or token.
+        details = [
+            {"type": item["type"], "loc": item["loc"], "msg": item["msg"]}
+            for item in error.errors()
+        ]
+        return JSONResponse({"detail": details}, status.HTTP_422_UNPROCESSABLE_CONTENT)
 
     @app.get("/health")
     async def health(response: Response) -> HealthResponse:

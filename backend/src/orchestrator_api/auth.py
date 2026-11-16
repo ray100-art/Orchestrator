@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from orchestrator_api.google_auth import GoogleUnavailable, InvalidGoogleToken
 from orchestrator_api.models import Session as AuthSession
 from orchestrator_api.models import User
+from orchestrator_api.rate_limit import limit_auth_attempts
 from orchestrator_api.tokens import (
     ACCESS_TOKEN_LIFETIME,
     REFRESH_TOKEN_LIFETIME,
@@ -116,7 +117,7 @@ async def current_session(
 CurrentSession = Annotated[AuthSession, Depends(current_session)]
 
 
-@router.post("/auth/google")
+@router.post("/auth/google", dependencies=[Depends(limit_auth_attempts)])
 async def sign_in_with_google(
     body: GoogleSignInRequest, request: Request, response: Response, db: Database
 ) -> TokenResponse:
@@ -159,7 +160,7 @@ async def sign_in_with_google(
     return _token_response(request, response, user_id, session_id, refresh)
 
 
-@router.post("/auth/refresh")
+@router.post("/auth/refresh", dependencies=[Depends(limit_auth_attempts)])
 async def refresh_tokens(
     body: RefreshRequest, request: Request, response: Response, db: Database
 ) -> TokenResponse:

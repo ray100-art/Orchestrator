@@ -9,6 +9,7 @@ dependencies = [
     "cryptography",
     "fastapi",
     "google-auth[requests]",
+    "httpx",
     "pydantic-settings",
     "pyjwt",
     "sqlalchemy[asyncio]",
@@ -17,7 +18,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx",
     "pytest",
     "ruff",
 ]
