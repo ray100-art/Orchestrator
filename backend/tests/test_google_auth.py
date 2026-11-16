@@ -78,8 +78,9 @@ def anyio_backend() -> str:
 
 async def test_accepts_a_genuine_token() -> None:
     verify = create_google_verifier(CLIENT_ID, simulated_google)
-    assert await verify(make_token()) == GoogleIdentity(
-        subject="google-subject", email="person@example.com", name="A Person"
+    issued = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=3)
+    assert await verify(make_token(iat=issued)) == GoogleIdentity(
+        subject="google-subject", email="person@example.com", name="A Person", issued_at=issued
     )
 
 

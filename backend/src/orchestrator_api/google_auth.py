@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from google.auth import exceptions as google_exceptions
 from google.auth.transport import Request
@@ -23,6 +24,8 @@ class GoogleIdentity:
     subject: str
     email: str
     name: str | None
+    # When Google issued the token. Account deletion needs a recent one.
+    issued_at: datetime | None = None
 
 
 GoogleVerifier = Callable[[str], Awaitable[GoogleIdentity]]
@@ -46,6 +49,12 @@ def create_google_verifier(client_id: str, transport: Request | None = None) -> 
         subject, email = claims.get("sub"), claims.get("email")
         if not subject or not email:
             raise InvalidGoogleToken
-        return GoogleIdentity(subject=subject, email=email, name=claims.get("name"))
+        issued = claims.get("iat")
+        return GoogleIdentity(
+            subject=subject,
+            email=email,
+            name=claims.get("name"),
+            issued_at=datetime.fromtimestamp(issued, UTC) if isinstance(issued, int) else None,
+        )
 
     return verify

@@ -1,7 +1,7 @@
 # Phase 1 plan: foundation
 
 Date: 2026-11-04
-Status: in progress. Steps 1, 2, 3, 5 and 6 are done, except that step 6 hasn't been tried with real working keys. Step 4 is built and tested against a simulated Google, and still needs a Google Cloud project to try real sign-in. Rate limits are held in memory, so public hosting will need a shared store.
+Status: in progress. Steps 1, 2, 3, 5, 6 and 7 are done, except that step 6 hasn't been tried with real working keys. Step 4 is built and tested against a simulated Google, and still needs a Google Cloud project to try real sign-in. Rate limits are held in memory, so public hosting will need a shared store.
 
 Based on [capability-analysis.md](capability-analysis.md) and these decisions: Python backend, individuals first, users' own API keys first.
 
@@ -51,7 +51,7 @@ orchestrator/
 | `POST /v1/auth/refresh` | Rotate tokens |
 | `POST /v1/auth/logout` | Revoke the session |
 | `GET /v1/me` | Current user |
-| `DELETE /v1/me` | Delete the account and all its data |
+| `POST /v1/me/delete` | Delete the account and all its data. Needs a Google sign-in from the last 10 minutes for the same account, sent in the body, so a stolen session token can't delete the account. POST, not DELETE, because some proxies and clients drop a DELETE request's body |
 | `GET /v1/provider-keys` | List saved keys, masked |
 | `PUT /v1/provider-keys/{provider}` | Validate and save a key. A rejected key isn't saved. If the provider gives no clear answer, the key is saved as unchecked |
 | `POST /v1/provider-keys/{provider}/test` | Re-check a saved key |
