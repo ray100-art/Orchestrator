@@ -1,0 +1,107 @@
+package com.orchestrator.app
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import com.orchestrator.app.ui.theme.OrchestratorTheme
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+
+private const val WAIT_MS = 10_000L
+
+/** Walks the main journeys through the real screens, on sample data. */
+class MockFlowsTest {
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  @Before
+  fun signIn() {
+    rule.setContent { OrchestratorTheme { MainNavigation() } }
+    rule.onNodeWithText("Continue with Google").performClick()
+    waitForText("New chat")
+  }
+
+  private fun waitForText(text: String) =
+    rule.waitUntil(WAIT_MS) {
+      rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
+    }
+
+  private fun openTab(name: String) = rule.onNodeWithText(name).performClick()
+
+  @Test
+  fun everyTabOpens() {
+    listOf(
+        "Automations" to "Morning news brief",
+        "Agents" to "Research assistant",
+        "Library" to "Imported chats",
+        "Settings" to "API keys",
+      )
+      .forEach { (tab, content) ->
+        openTab(tab)
+        waitForText(content)
+        rule.onNodeWithText(content).assertIsDisplayed()
+      }
+  }
+
+  @Test
+  fun sendingAMessageShowsASampleReply() {
+    rule.onNodeWithText("Launch plan for the bakery").performClick()
+    waitForText("Message")
+    rule.onNodeWithText("Message").performTextInput("Any tips?")
+    rule.onNodeWithContentDescription("Send").performClick()
+    waitForText("This is a sample answer")
+    waitForText("Regenerate")
+  }
+
+  @Test
+  fun approvingFromTheInboxClearsIt() {
+    rule.onNode(hasContentDescription("Approvals, 1 waiting")).performClick()
+    waitForText("Approve")
+    rule.onNodeWithText("Approve").performClick()
+    waitForText("Nothing needs you right now")
+  }
+
+  @Test
+  fun aRejectedKeyShowsAnErrorAndAGoodKeyIsSaved() {
+    openTab("Settings")
+    waitForText("API keys")
+    rule.onNodeWithText("API keys").performClick()
+    waitForText("Add key")
+    rule.onNodeWithText("Add key").performClick()
+
+    waitForText("Paste your Gemini API key")
+    rule.onNodeWithText("API key").performTextInput("bad-key-1234567890")
+    rule.onNodeWithText("Check and save").performClick()
+    waitForText("Gemini rejected this key")
+
+    rule.onNode(hasSetTextAction()).performTextReplacement("a-working-key-EFGH")
+    rule.onNodeWithText("Check and save").performClick()
+    waitForText("Ends in EFGH")
+  }
+
+  @Test
+  fun searchFindsAnImportedChat() {
+    openTab("Library")
+    waitForText("Search all your chats")
+    rule.onNodeWithText("Search all your chats").performTextInput("tomatoes")
+    waitForText("Vegetable garden layout")
+  }
+
+  @Test
+  fun signingOutReturnsToSignIn() {
+    openTab("Settings")
+    waitForText("Account")
+    rule.onNodeWithText("Account").performClick()
+    waitForText("Sign out")
+    rule.onNodeWithText("Sign out").performClick()
+    waitForText("Continue with Google")
+  }
+}
