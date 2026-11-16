@@ -108,9 +108,7 @@ async def current_session(
     if credentials is None:
         raise _unauthorized()
     try:
-        claims = read_access_token(
-            credentials.credentials, request.app.state.access_token_secret
-        )
+        claims = read_access_token(credentials.credentials, request.app.state.access_token_secret)
     except InvalidToken:
         raise _unauthorized() from None
 

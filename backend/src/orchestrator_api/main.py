@@ -17,8 +17,11 @@ from orchestrator_api.config import Settings
 from orchestrator_api.database import create_engine
 from orchestrator_api.google_auth import GoogleVerifier, create_google_verifier
 from orchestrator_api.logging_config import configure_logging
+from orchestrator_api.models_api import ModelCache
+from orchestrator_api.models_api import router as models_router
 from orchestrator_api.provider_checks import KeyChecker, create_key_checker
 from orchestrator_api.provider_keys import router as provider_keys_router
+from orchestrator_api.provider_models import ModelLister, create_model_lister
 from orchestrator_api.provider_streams import ChatStreamer, create_chat_streamer
 from orchestrator_api.rate_limit import RateLimiter
 from orchestrator_api.vault import Vault, parse_master_keys
@@ -47,6 +50,7 @@ def create_app(
     google_verifier: GoogleVerifier | None = None,
     key_checker: KeyChecker | None = None,
     chat_streamer: ChatStreamer | None = None,
+    model_lister: ModelLister | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     configure_logging()
@@ -83,9 +87,13 @@ def create_app(
     app.state.key_rate_limiter = RateLimiter(limit=10, window_seconds=60)
     app.state.chat_streamer = chat_streamer or create_chat_streamer()
     app.state.chat_rate_limiter = RateLimiter(limit=20, window_seconds=60)
+    app.state.model_lister = model_lister or create_model_lister()
+    app.state.model_cache = ModelCache()
+    app.state.models_rate_limiter = RateLimiter(limit=30, window_seconds=60)
     app.include_router(auth_router)
     app.include_router(provider_keys_router)
     app.include_router(chats_router)
+    app.include_router(models_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(_: Request, error: RequestValidationError) -> JSONResponse:
