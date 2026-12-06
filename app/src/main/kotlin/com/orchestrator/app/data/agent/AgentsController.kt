@@ -99,7 +99,7 @@ class AgentsController(
     act(null, { gateway().deleteAgent(agentId) }) {
       _state.update { state ->
         state.copy(
-          agents = state.agents.filterNot { it.id == agentId },
+          agents = state.agents.filterNot { it.id == agentId }.map { it.copy(memberIds = it.memberIds - agentId) },
           runs = state.runs.filterNot { it.agentId == agentId },
           approvals = state.approvals.filterNot { it.agentId == agentId },
         )

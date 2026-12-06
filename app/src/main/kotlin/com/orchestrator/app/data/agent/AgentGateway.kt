@@ -71,6 +71,7 @@ internal class ApiAgentGateway(private val api: AgentApi, private val tokens: To
         monthlyTokenBudget = draft.monthlyTokenBudget,
         searchChats = draft.searchChats,
         toolServerIds = draft.toolServerIds,
+        memberIds = draft.memberIds,
       )
     val saved = if (agentId == null) api.createAgent(body) else api.updateAgent(agentId, body)
     saved.toAgent() ?: throw kotlinx.serialization.SerializationException("Unknown provider")
@@ -114,6 +115,7 @@ internal fun AgentResponse.toAgent(): AgentInfo? {
     tokensUsedThisMonth,
     searchChats,
     toolServerIds,
+    memberIds,
   )
 }
 
@@ -131,10 +133,11 @@ internal fun RunResponse.toRun() =
     tokens = inputTokens + outputTokens,
     createdAt = createdAt,
     steps = steps.mapNotNull { it.toStep() },
+    parentRunId = parentRunId,
   )
 
 private fun StepResponse.toStep(): RunStep? {
   val kind = RunStepKind.entries.firstOrNull { it.name.equals(this.kind, ignoreCase = true) } ?: return null
   val status = RunStepStatus.entries.firstOrNull { it.name.equals(this.status, ignoreCase = true) } ?: RunStepStatus.DONE
-  return RunStep(id, kind, status, title, detail, result)
+  return RunStep(id, kind, status, title, detail, result, childRunId)
 }

@@ -75,13 +75,14 @@ class PreviewAgentGateway(private val hasKey: (Provider) -> Boolean) : AgentGate
         agents.firstOrNull { it.id == agentId }?.tokensUsedThisMonth ?: 0,
         draft.searchChats,
         draft.toolServerIds,
+        draft.memberIds,
       )
     agents = if (agentId == null) agents + saved else agents.map { if (it.id == agentId) saved else it }
     saved
   }
 
   override suspend fun deleteAgent(agentId: String) = ok {
-    agents = agents.filterNot { it.id == agentId }
+    agents = agents.filterNot { it.id == agentId }.map { it.copy(memberIds = it.memberIds - agentId) }
     runs = runs.filterNot { it.agentId == agentId }
   }
 
@@ -108,7 +109,9 @@ class PreviewAgentGateway(private val hasKey: (Provider) -> Boolean) : AgentGate
   }
 
   override suspend fun runs(agentId: String?) = ok {
-    runs.filter { agentId == null || it.agentId == agentId }.map { it.copy(steps = emptyList()) }
+    runs
+      .filter { it.parentRunId == null && (agentId == null || it.agentId == agentId) }
+      .map { it.copy(steps = emptyList()) }
   }
 
   override suspend fun run(runId: String) = ok {
@@ -152,7 +155,11 @@ class PreviewAgentGateway(private val hasKey: (Provider) -> Boolean) : AgentGate
     )
   }
 
-  override suspend fun deleteRun(runId: String) = ok { runs = runs.filterNot { it.id == runId } }
+  override suspend fun deleteRun(runId: String): ChatResult<Unit> = lock.withLock {
+    if (runs.first { it.id == runId }.parentRunId != null) return failed("part_of_team_run")
+    runs = runs.filterNot { it.id == runId || it.parentRunId == runId }
+    ChatResult.Ok(Unit)
+  }
 
   override suspend fun approvals() = ok {
     runs.filter { it.status == RunStatus.WAITING }.map { it.copy(steps = emptyList()) }
@@ -242,6 +249,7 @@ private fun sampleAgents() =
       tokensUsedThisMonth = 182_000,
       searchChats = true,
       toolServerIds = listOf(SAMPLE_SERVER),
+      memberIds = listOf("agent-writer"),
     ),
     AgentInfo(
       "agent-inbox",
@@ -251,6 +259,17 @@ private fun sampleAgents() =
       "sample-gpt",
       monthlyTokenBudget = 500_000,
       tokensUsedThisMonth = 24_000,
+      searchChats = false,
+      toolServerIds = emptyList(),
+    ),
+    AgentInfo(
+      "agent-writer",
+      "Writer",
+      "Turn notes into short, clear text.",
+      Provider.CLAUDE,
+      "sample-claude",
+      monthlyTokenBudget = 300_000,
+      tokensUsedThisMonth = 6_000,
       searchChats = false,
       toolServerIds = emptyList(),
     ),
@@ -273,9 +292,36 @@ private fun sampleRuns() =
       steps =
         listOf(
           RunStep(1, RunStepKind.TOOL, RunStepStatus.DONE, "Sample web tools: fetch_page", "{\n \"url\": \"https://news.example.com/solar\"\n}", "Five stories found."),
-          RunStep(2, RunStepKind.THOUGHT, RunStepStatus.DONE, "Thinking", "I have enough for a summary. I'll email it.", null),
-          RunStep(3, RunStepKind.TOOL, RunStepStatus.WAITING, "Sample web tools: send_email", "{\n \"to\": \"you@example.com\"\n}", null),
+          RunStep(
+            2,
+            RunStepKind.TOOL,
+            RunStepStatus.DONE,
+            "Asked Writer",
+            "{\n \"task\": \"Summarise these five stories in a short paragraph\"\n}",
+            "Solar prices fell again this week, and two new rooftop schemes opened.",
+            childRunId = "run-writer",
+          ),
+          RunStep(3, RunStepKind.THOUGHT, RunStepStatus.DONE, "Thinking", "I have a summary. I'll email it.", null),
+          RunStep(4, RunStepKind.TOOL, RunStepStatus.WAITING, "Sample web tools: send_email", "{\n \"to\": \"you@example.com\"\n}", null),
         ),
+    ),
+    AgentRun(
+      id = "run-writer",
+      agentId = "agent-writer",
+      agentName = "Writer",
+      task = "Summarise these five stories in a short paragraph",
+      status = RunStatus.DONE,
+      errorCode = null,
+      answer = "Solar prices fell again this week, and two new rooftop schemes opened.",
+      pending = emptyList(),
+      modelCalls = 1,
+      tokens = 1_500,
+      createdAt = "2026-12-06T08:14:00Z",
+      steps =
+        listOf(
+          RunStep(1, RunStepKind.ANSWER, RunStepStatus.DONE, "Answer", "Solar prices fell again this week, and two new rooftop schemes opened.", null),
+        ),
+      parentRunId = "run-waiting",
     ),
     AgentRun(
       id = "run-done",

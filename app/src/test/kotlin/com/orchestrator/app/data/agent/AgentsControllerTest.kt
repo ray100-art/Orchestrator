@@ -45,7 +45,7 @@ class AgentsControllerTest {
     advanceUntilIdle()
     val state = agents.state.value
     assertFalse(state.loading)
-    assertEquals(listOf("Research assistant", "Inbox helper"), state.agents.map { it.name })
+    assertEquals(listOf("Research assistant", "Inbox helper", "Writer"), state.agents.map { it.name })
     assertEquals(listOf("run-waiting"), state.approvals.map { it.id })
     assertEquals(1, state.servers.size)
     assertEquals(2, state.runs.size)
@@ -132,11 +132,43 @@ class AgentsControllerTest {
     val writer = saved!!
     agents.saveAgent(writer.id, writer.toDraft().copy(name = "Editor")) {}
     advanceUntilIdle()
-    assertEquals(listOf("Research assistant", "Inbox helper", "Editor"), agents.state.value.agents.map { it.name })
+    assertEquals(
+      listOf("Research assistant", "Inbox helper", "Writer", "Editor"),
+      agents.state.value.agents.map { it.name },
+    )
 
     agents.deleteAgent(writer.id) {}
     advanceUntilIdle()
-    assertEquals(2, agents.state.value.agents.size)
+    assertEquals(3, agents.state.value.agents.size)
+  }
+
+  @Test
+  fun aTeamMembersRunOpensFromItsLeadsStepAndDeletingAMemberLeavesTheTeam() = runTest {
+    val agents = controller()
+    agents.refresh()
+    advanceUntilIdle()
+    assertEquals(listOf("agent-writer"), agents.state.value.agent("agent-research")!!.memberIds)
+    // Member runs aren't listed on their own.
+    assertNull(agents.state.value.runs.firstOrNull { it.id == "run-writer" })
+
+    launch { agents.follow("run-waiting") }
+    advanceUntilIdle()
+    val asked = agents.state.value.run("run-waiting")!!.steps.first { it.childRunId != null }
+    launch { agents.follow(asked.childRunId!!) }
+    advanceUntilIdle()
+    val member = agents.state.value.run("run-writer")!!
+    assertEquals("run-waiting", member.parentRunId)
+    assertEquals(RunStatus.DONE, member.status)
+
+    var deleted = false
+    agents.deleteRun("run-writer") { deleted = true }
+    advanceUntilIdle()
+    assertFalse(deleted)
+    assertTrue(agents.state.value.notice!!.message.contains("lead's run"))
+
+    agents.deleteAgent("agent-writer") {}
+    advanceUntilIdle()
+    assertEquals(emptyList<String>(), agents.state.value.agent("agent-research")!!.memberIds)
   }
 
   @Test

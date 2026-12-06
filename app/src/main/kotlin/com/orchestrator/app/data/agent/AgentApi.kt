@@ -52,6 +52,7 @@ internal data class AgentResponse(
   @SerialName("tokens_used_this_month") val tokensUsedThisMonth: Long = 0,
   @SerialName("search_chats") val searchChats: Boolean = false,
   @SerialName("tool_server_ids") val toolServerIds: List<String> = emptyList(),
+  @SerialName("member_ids") val memberIds: List<String> = emptyList(),
   @SerialName("created_at") val createdAt: String,
   @SerialName("updated_at") val updatedAt: String,
 )
@@ -65,6 +66,7 @@ internal data class AgentBody(
   @SerialName("monthly_token_budget") val monthlyTokenBudget: Long,
   @SerialName("search_chats") val searchChats: Boolean,
   @SerialName("tool_server_ids") val toolServerIds: List<String>,
+  @SerialName("member_ids") val memberIds: List<String>,
 )
 
 @Serializable
@@ -78,6 +80,7 @@ internal data class StepResponse(
   val title: String,
   val detail: String = "",
   val result: String? = null,
+  @SerialName("child_run_id") val childRunId: String? = null,
   @SerialName("created_at") val createdAt: String,
 )
 
@@ -97,6 +100,7 @@ internal data class RunResponse(
   @SerialName("created_at") val createdAt: String,
   @SerialName("updated_at") val updatedAt: String,
   @SerialName("finished_at") val finishedAt: String? = null,
+  @SerialName("parent_run_id") val parentRunId: String? = null,
   /** Only in a single run's details. */
   val steps: List<StepResponse> = emptyList(),
 )

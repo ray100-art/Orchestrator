@@ -303,6 +303,18 @@ fun AgentDetailScreen(agentId: String, state: AgentsState, controller: AgentsCon
           )
         }
       }
+      val members = agent.memberIds.mapNotNull { state.agent(it) }
+      if (members.isNotEmpty()) {
+        item { SectionHeader("Team") }
+        item {
+          Text(
+            "It can hand parts of a task to these agents. Each one uses its own budget.",
+            modifier = Modifier.padding(horizontal = 16.dp),
+            style = MaterialTheme.typography.bodyMedium,
+          )
+        }
+        items(members, key = { "member-" + it.id }) { member -> AgentRow(member) { nav.go(AgentDetail(member.id)) } }
+      }
       item { SectionHeader("Runs") }
       if (runs.isEmpty()) {
         item {
@@ -354,8 +366,10 @@ fun EditAgentScreen(
   var budget by rememberSaveable { mutableStateOf((start.monthlyTokenBudget / 1_000).toString()) }
   var searchChats by rememberSaveable { mutableStateOf(start.searchChats) }
   var serverIds by rememberSaveable { mutableStateOf(start.toolServerIds) }
+  var memberIds by rememberSaveable { mutableStateOf(start.memberIds) }
   val budgetTokens = budget.toLongOrNull()?.times(1_000)
-  val draft = AgentDraft(name, instructions, provider, model, budgetTokens ?: 0, searchChats, serverIds)
+  val draft = AgentDraft(name, instructions, provider, model, budgetTokens ?: 0, searchChats, serverIds, memberIds)
+  val others = state.agents.filter { it.id != agentId }
 
   AppScaffold(title = if (existing == null) "New agent" else "Edit agent", onBack = nav::back) { padding ->
     LazyColumn(
@@ -450,6 +464,29 @@ fun EditAgentScreen(
           Text(if (state.servers.isEmpty()) "Add a tool server" else "Manage tool servers")
         }
       }
+      item { SectionHeader("Team", Modifier.padding(top = 8.dp)) }
+      item {
+        Text(
+          if (others.isEmpty()) {
+            "Make more agents to give this one a team. It can then hand them parts of a task."
+          } else {
+            "It can hand parts of a task to the agents you pick. They can't use tools that ask you first."
+          },
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      items(others, key = { "member-" + it.id }) { other ->
+        val chosen = other.id in memberIds
+        ListItem(
+          modifier = Modifier.clickable { memberIds = if (chosen) memberIds - other.id else memberIds + other.id },
+          leadingContent = { ProviderBadge(other.provider) },
+          headlineContent = { Text(other.name) },
+          trailingContent = {
+            Checkbox(checked = chosen, onCheckedChange = { memberIds = if (it) memberIds + other.id else memberIds - other.id })
+          },
+        )
+      }
       item { Notice(state, controller) }
       item {
         LoadingButton(
@@ -486,7 +523,7 @@ fun RunDetailScreen(runId: String, state: AgentsState, controller: AgentsControl
     title = run.agentName,
     onBack = nav::back,
     actions = {
-      if (!run.status.active) {
+      if (!run.status.active && run.parentRunId == null) {
         IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Outlined.Delete, contentDescription = "Delete run") }
       }
     },
@@ -503,6 +540,11 @@ fun RunDetailScreen(runId: String, state: AgentsState, controller: AgentsControl
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
+          run.parentRunId?.let { lead ->
+            TextButton(onClick = { nav.go(RunDetail(lead)) }, contentPadding = PaddingValues(0.dp)) {
+              Text("Part of a team. Open the lead's run")
+            }
+          }
           run.endNote(provider)?.let { InlineMessage(it, MessageTone.INFO) }
           Notice(state, controller)
           if (run.status == RunStatus.WAITING) {
@@ -513,7 +555,7 @@ fun RunDetailScreen(runId: String, state: AgentsState, controller: AgentsControl
           }
         }
       }
-      items(run.steps, key = { it.id }) { step -> StepRow(step) }
+      items(run.steps, key = { it.id }) { step -> StepRow(step) { nav.go(RunDetail(it)) } }
       if (run.status == RunStatus.RUNNING) {
         item {
           LabelledRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -546,7 +588,7 @@ fun RunDetailScreen(runId: String, state: AgentsState, controller: AgentsControl
 }
 
 @Composable
-private fun StepRow(step: RunStep) {
+private fun StepRow(step: RunStep, onOpenRun: (String) -> Unit) {
   Row(
     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -585,6 +627,9 @@ private fun StepRow(step: RunStep) {
       }
       if (step.status == RunStepStatus.DECLINED) {
         Text("Not done.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+      }
+      step.childRunId?.let { child ->
+        TextButton(onClick = { onOpenRun(child) }, contentPadding = PaddingValues(0.dp)) { Text("See its steps") }
       }
     }
   }
