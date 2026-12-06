@@ -117,58 +117,6 @@ class MockStoreTest {
   }
 
   @Test
-  fun approvingFinishesTheRun() = runStoreTest { store ->
-    assertEquals(1, store.state.value.pendingApprovals.size)
-
-    store.approve(WAITING_RUN)
-    assertTrue(store.state.value.pendingApprovals.isEmpty())
-    advanceUntilIdle()
-
-    val run = store.state.value.run(WAITING_RUN)!!
-    assertEquals(RunStatus.DONE, run.status)
-    assertTrue(run.steps.all { it.status == StepStatus.DONE })
-  }
-
-  @Test
-  fun rejectingStopsTheRunAndLaterStepsNeverHappen() = runStoreTest { store ->
-    store.reject(WAITING_RUN)
-    advanceUntilIdle()
-
-    val run = store.state.value.run(WAITING_RUN)!!
-    assertEquals(RunStatus.STOPPED, run.status)
-    assertEquals(StepStatus.PENDING, run.steps.last().status)
-  }
-
-  @Test
-  fun aNewRunPausesAtItsApprovalStep() = runStoreTest { store ->
-    val runId = store.startRun("agent-research", "Find sources")!!
-    advanceUntilIdle()
-
-    val run = store.state.value.run(runId)!!
-    assertEquals(RunStatus.WAITING, run.status)
-    assertEquals(StepStatus.WAITING_FOR_APPROVAL, run.steps.last().status)
-    assertTrue(run.steps.dropLast(1).all { it.status == StepStatus.DONE })
-  }
-
-  @Test
-  fun rewindingRerunsFromThatStepAndAsksForApprovalAgain() = runStoreTest { store ->
-    store.approve(WAITING_RUN)
-    advanceUntilIdle()
-
-    store.rewind(WAITING_RUN, 1)
-    val during = store.state.value.run(WAITING_RUN)!!
-    assertEquals(StepStatus.DONE, during.steps[0].status)
-    assertEquals(StepStatus.PENDING, during.steps[1].status)
-    assertNull(during.steps[1].output)
-    advanceUntilIdle()
-
-    val run = store.state.value.run(WAITING_RUN)!!
-    assertEquals(RunStatus.WAITING, run.status)
-    assertEquals(StepStatus.WAITING_FOR_APPROVAL, run.steps[2].status)
-    assertEquals("The previous output should return", "Confirms the delivery on Friday morning.", run.steps[1].output)
-  }
-
-  @Test
   fun aRejectedKeyIsNotSaved() = runStoreTest { store ->
     val result = store.saveKey(Provider.GEMINI, "bad-key-1234567890")
     assertTrue(result is SaveKeyResult.Rejected)

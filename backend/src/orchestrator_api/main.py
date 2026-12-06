@@ -11,6 +11,15 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from orchestrator_api.agent_models import ModelCaller, create_model_caller
+from orchestrator_api.agent_runs import AgentRunner
+from orchestrator_api.agent_tools import ToolConnector, connect_mcp
+from orchestrator_api.agents_api import (
+    agents_router,
+    approvals_router,
+    runs_router,
+    tool_servers_router,
+)
 from orchestrator_api.auth import router as auth_router
 from orchestrator_api.chats import ReplyRunner
 from orchestrator_api.chats import router as chats_router
@@ -54,6 +63,8 @@ def create_app(
     key_checker: KeyChecker | None = None,
     chat_streamer: ChatStreamer | None = None,
     model_lister: ModelLister | None = None,
+    model_caller: ModelCaller | None = None,
+    tool_connector: ToolConnector | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     configure_logging()
@@ -67,12 +78,23 @@ def create_app(
     check_database = database_check or _engine_check(engine)
 
     reply_runner = ReplyRunner()
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    agent_runner = AgentRunner(session_factory)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Agent runs that were working when the server stopped carry on from their last step.
+        try:
+            resumed = await agent_runner.resume_unfinished(app.state)
+            if resumed:
+                logger.info("Resumed %d agent runs", resumed)
+        except Exception as error:
+            logger.error("Resuming agent runs failed: %s", type(error).__name__)
         yield
         # Replies still being written are saved as stopped, not left in progress.
         await reply_runner.stop_all()
+        # Agent runs are left as working, to carry on at the next start.
+        await agent_runner.close()
         await engine.dispose()
 
     is_production = settings.environment == "production"
@@ -84,7 +106,8 @@ def create_app(
         openapi_url=None if is_production else "/openapi.json",
     )
     app.state.vault = vault
-    app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    app.state.session_factory = session_factory
+    app.state.environment = settings.environment
     app.state.access_token_secret = settings.access_token_secret.get_secret_value()
     if google_verifier is None and settings.google_client_id:
         google_verifier = create_google_verifier(settings.google_client_id)
@@ -100,12 +123,20 @@ def create_app(
     app.state.models_rate_limiter = RateLimiter(limit=30, window_seconds=60)
     app.state.import_rate_limiter = RateLimiter(limit=10, window_seconds=60 * 60)
     app.state.search_rate_limiter = RateLimiter(limit=60, window_seconds=60)
+    app.state.model_caller = model_caller or create_model_caller()
+    app.state.tool_connector = tool_connector or connect_mcp
+    app.state.agent_runner = agent_runner
+    app.state.agent_rate_limiter = RateLimiter(limit=30, window_seconds=60)
     app.include_router(auth_router)
     app.include_router(provider_keys_router)
     app.include_router(chats_router)
     app.include_router(models_router)
     app.include_router(imports_router)
     app.include_router(search_router)
+    app.include_router(tool_servers_router)
+    app.include_router(agents_router)
+    app.include_router(runs_router)
+    app.include_router(approvals_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(_: Request, error: RequestValidationError) -> JSONResponse:

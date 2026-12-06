@@ -17,10 +17,16 @@ import com.orchestrator.app.AppNavigator
 import com.orchestrator.app.data.mock.MockState
 import com.orchestrator.app.data.mock.MockStore
 import com.orchestrator.app.data.mock.Provider
+import com.orchestrator.app.data.agent.AgentsController
+import com.orchestrator.app.data.agent.AgentsState
+import com.orchestrator.app.data.agent.PreviewAgentGateway
+import com.orchestrator.app.ui.agents.AddToolServerScreen
 import com.orchestrator.app.ui.agents.AgentDetailScreen
 import com.orchestrator.app.ui.agents.AgentsScreen
 import com.orchestrator.app.ui.agents.ApprovalsScreen
+import com.orchestrator.app.ui.agents.EditAgentScreen
 import com.orchestrator.app.ui.agents.RunDetailScreen
+import com.orchestrator.app.ui.agents.ToolServersScreen
 import com.orchestrator.app.ui.automations.AutomationDetailScreen
 import com.orchestrator.app.ui.automations.AutomationsScreen
 import com.orchestrator.app.ui.automations.NewAutomationScreen
@@ -82,6 +88,19 @@ private fun LibraryPreviewHost(
   OrchestratorTheme { content(state, library, chats, nav) }
 }
 
+/** Gives a preview the sample agents, kept in memory. */
+@Composable
+private fun AgentsPreviewHost(content: @Composable (AgentsState, AgentsController, AppNavigator) -> Unit) {
+  val scope = rememberCoroutineScope()
+  val nav = remember { AppNavigator(mutableListOf<NavKey>()) }
+  val controller = remember {
+    val gateway = PreviewAgentGateway { true }
+    AgentsController({ gateway }, scope, onSessionEnded = {}).apply { refresh() }
+  }
+  val state by controller.state.collectAsState()
+  OrchestratorTheme { content(state, controller, nav) }
+}
+
 private object NoGoogle : GoogleAuth {
   override val available = false
 
@@ -128,23 +147,40 @@ private fun ComparePreview() =
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun AgentsPreview() = PreviewHost { state, _, nav -> AgentsScreen(state, nav) }
+private fun AgentsPreview() = AgentsPreviewHost { state, controller, nav -> AgentsScreen(state, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun AgentDetailPreview() = PreviewHost { state, store, nav -> AgentDetailScreen("agent-team", state, store, nav) }
+private fun AgentDetailPreview() =
+  AgentsPreviewHost { state, controller, nav -> AgentDetailScreen("agent-research", state, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun RunDetailPreview() = PreviewHost { state, store, nav -> RunDetailScreen("run-email", state, store, nav) }
+private fun EditAgentPreview() =
+  AgentsPreviewHost { state, controller, nav -> EditAgentScreen("agent-research", state, controller, { null }, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun ApprovalsPreview() = PreviewHost { state, store, nav -> ApprovalsScreen(state, store, nav) }
+private fun RunDetailPreview() =
+  AgentsPreviewHost { state, controller, nav -> RunDetailScreen("run-waiting", state, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun AutomationsPreview() = PreviewHost { state, store, nav -> AutomationsScreen(state, store, nav) }
+private fun ApprovalsPreview() = AgentsPreviewHost { state, controller, nav -> ApprovalsScreen(state, controller, nav) }
+
+@Preview(showBackground = true, showSystemUi = true)
+@Composable
+private fun ToolServersPreview() =
+  AgentsPreviewHost { state, controller, nav -> ToolServersScreen(state, controller, nav) }
+
+@Preview(showBackground = true, showSystemUi = true)
+@Composable
+private fun AddToolServerPreview() =
+  AgentsPreviewHost { state, controller, nav -> AddToolServerScreen(state, controller, nav) }
+
+@Preview(showBackground = true, showSystemUi = true)
+@Composable
+private fun AutomationsPreview() = PreviewHost { state, store, nav -> AutomationsScreen(state, store, 1, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
@@ -173,7 +209,7 @@ private fun SettingsPreview() = PreviewHost { state, store, nav ->
       user = com.orchestrator.app.data.account.AccountUser("Sample Person", "sample@example.com"),
       keys = state.keys,
     )
-  SettingsScreen(state, store, account, nav)
+  SettingsScreen(state, store, account, 1, nav)
 }
 
 @Preview(showBackground = true, showSystemUi = true)

@@ -113,10 +113,16 @@ private fun keysSummary(account: AccountState): String =
   }
 
 @Composable
-fun SettingsScreen(state: MockState, store: MockStore, account: AccountState, nav: AppNavigator) {
+fun SettingsScreen(
+  state: MockState,
+  store: MockStore,
+  account: AccountState,
+  approvalsWaiting: Int,
+  nav: AppNavigator,
+) {
   AppScaffold(
     title = "Settings",
-    actions = { ApprovalsBell(state.pendingApprovals.size) { nav.go(Approvals) } },
+    actions = { ApprovalsBell(approvalsWaiting) { nav.go(Approvals) } },
   ) { padding ->
     LazyColumn(contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp)) {
       item { ProfileHeader(account, onClick = { nav.go(Account) }) }

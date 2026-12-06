@@ -32,6 +32,13 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object Approvals : NavKey
 
+/** A new agent when [agentId] is null, otherwise that agent. */
+@Serializable data class EditAgent(val agentId: String? = null) : NavKey
+
+@Serializable data object ToolServers : NavKey
+
+@Serializable data object AddToolServer : NavKey
+
 // Automations
 @Serializable data class AutomationDetail(val automationId: String) : NavKey
 

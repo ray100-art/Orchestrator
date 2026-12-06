@@ -39,6 +39,8 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -48,15 +50,21 @@ import com.orchestrator.app.data.account.CredentialManagerGoogleAuth
 import com.orchestrator.app.data.account.KeystoreTokenStore
 import com.orchestrator.app.data.account.PreviewGateway
 import com.orchestrator.app.data.account.createClients
+import com.orchestrator.app.data.agent.AgentsController
+import com.orchestrator.app.data.agent.ApiAgentGateway
+import com.orchestrator.app.data.agent.PreviewAgentGateway
 import com.orchestrator.app.data.chat.ApiChatGateway
 import com.orchestrator.app.data.chat.ChatController
 import com.orchestrator.app.data.chat.LibraryController
 import com.orchestrator.app.data.chat.PreviewChatGateway
 import com.orchestrator.app.data.mock.MockStore
+import com.orchestrator.app.ui.agents.AddToolServerScreen
 import com.orchestrator.app.ui.agents.AgentDetailScreen
 import com.orchestrator.app.ui.agents.AgentsScreen
 import com.orchestrator.app.ui.agents.ApprovalsScreen
+import com.orchestrator.app.ui.agents.EditAgentScreen
 import com.orchestrator.app.ui.agents.RunDetailScreen
+import com.orchestrator.app.ui.agents.ToolServersScreen
 import com.orchestrator.app.ui.automations.AutomationDetailScreen
 import com.orchestrator.app.ui.automations.AutomationsScreen
 import com.orchestrator.app.ui.automations.NewAutomationScreen
@@ -72,6 +80,8 @@ import com.orchestrator.app.ui.settings.SettingsScreen
 import com.orchestrator.app.ui.settings.UsageScreen
 import com.orchestrator.app.ui.signin.SignInScreen
 
+private const val APPROVALS_CHECK_MILLIS = 60_000L
+
 /** Keeps the session and the sample data alive across screen rotation. */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
   val store = MockStore(viewModelScope)
@@ -79,6 +89,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val clients = createClients(BuildConfig.API_BASE_URL, tokens)
   private val apiChats = ApiChatGateway(clients.chat, clients.streamer, tokens, clients.uploads)
   private val previewChats = PreviewChatGateway { provider -> store.state.value.usableKey(provider) != null }
+  private val apiAgents = ApiAgentGateway(clients.agents, tokens)
+  private val previewAgents = PreviewAgentGateway { provider -> store.state.value.usableKey(provider) != null }
   val account =
     AccountController(
       gateway = ApiAccountGateway(clients.account, tokens),
@@ -101,6 +113,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
       onSessionEnded = account::sessionEnded,
     )
 
+  val agents =
+    AgentsController(
+      gateway = { if (account.state.value.preview) previewAgents else apiAgents },
+      scope = viewModelScope,
+      onSessionEnded = account::sessionEnded,
+    )
+
   private val connectivity = application.getSystemService(ConnectivityManager::class.java)
   private val networkCallback =
     object : ConnectivityManager.NetworkCallback() {
@@ -116,6 +135,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       account.state.map { it.signedIn to it.keys }.distinctUntilChanged().collect { (signedIn, _) ->
         if (signedIn) chats.loadModels(force = true)
+      }
+    }
+    // The bell on every tab shows approvals waiting. There are no push notifications yet, so they
+    // are checked now and then while the app is open.
+    viewModelScope.launch {
+      account.state.map { it.signedIn }.distinctUntilChanged().collectLatest { signedIn ->
+        while (signedIn) {
+          agents.refreshApprovals()
+          delay(APPROVALS_CHECK_MILLIS)
+        }
       }
     }
   }
@@ -134,6 +163,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     store.reset()
     chats.reset()
     library.reset()
+    agents.reset()
+    previewAgents.reset()
     reportConnection(connectivity.activeNetwork != null)
   }
 
@@ -189,6 +220,8 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
   val state by store.state.collectAsStateWithLifecycle()
   val chatState by viewModel.chats.state.collectAsStateWithLifecycle()
   val libraryState by viewModel.library.state.collectAsStateWithLifecycle()
+  val agentsState by viewModel.agents.state.collectAsStateWithLifecycle()
+  val approvalsWaiting = agentsState.approvals.size
   val current = backStack.lastOrNull()
   val showTabs = current in MainTabs
 
@@ -234,19 +267,22 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
               onPreview = viewModel::startPreview,
             )
           }
-          entry<Chats> { ChatsScreen(chatState, viewModel.chats, state.pendingApprovals.size, nav) }
-          entry<Agents> { AgentsScreen(state, nav) }
-          entry<Automations> { AutomationsScreen(state, store, nav) }
-          entry<Library> {
-            LibraryScreen(libraryState, viewModel.library, viewModel.chats, state.pendingApprovals.size, nav)
-          }
-          entry<Settings> { SettingsScreen(state, store, account, nav) }
+          entry<Chats> { ChatsScreen(chatState, viewModel.chats, approvalsWaiting, nav) }
+          entry<Agents> { AgentsScreen(agentsState, viewModel.agents, nav) }
+          entry<Automations> { AutomationsScreen(state, store, approvalsWaiting, nav) }
+          entry<Library> { LibraryScreen(libraryState, viewModel.library, viewModel.chats, approvalsWaiting, nav) }
+          entry<Settings> { SettingsScreen(state, store, account, approvalsWaiting, nav) }
           entry<ChatDetail> { ChatDetailScreen(it.chatId, chatState, viewModel.chats, nav) }
           entry<NewChat> { ChatDetailScreen(null, chatState, viewModel.chats, nav) }
           entry<Compare> { CompareScreen(it.prompt, chatState, viewModel.chats, nav) }
-          entry<AgentDetail> { AgentDetailScreen(it.agentId, state, store, nav) }
-          entry<RunDetail> { RunDetailScreen(it.runId, state, store, nav) }
-          entry<Approvals> { ApprovalsScreen(state, store, nav) }
+          entry<AgentDetail> { AgentDetailScreen(it.agentId, agentsState, viewModel.agents, nav) }
+          entry<EditAgent> {
+            EditAgentScreen(it.agentId, agentsState, viewModel.agents, chatState.models::forProvider, nav)
+          }
+          entry<RunDetail> { RunDetailScreen(it.runId, agentsState, viewModel.agents, nav) }
+          entry<Approvals> { ApprovalsScreen(agentsState, viewModel.agents, nav) }
+          entry<ToolServers> { ToolServersScreen(agentsState, viewModel.agents, nav) }
+          entry<AddToolServer> { AddToolServerScreen(agentsState, viewModel.agents, nav) }
           entry<AutomationDetail> { AutomationDetailScreen(it.automationId, state, store, nav) }
           entry<NewAutomation> { NewAutomationScreen(it.request, store, nav) }
           entry<ImportChats> { ImportScreen(libraryState, viewModel.library, state.offline, account.preview, nav) }

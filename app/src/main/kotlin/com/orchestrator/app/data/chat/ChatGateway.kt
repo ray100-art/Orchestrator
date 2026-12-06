@@ -195,38 +195,44 @@ internal class ApiChatGateway(
 
   private fun unknownProvider(): Nothing = throw SerializationException("Unknown provider")
 
-  private suspend fun <T> call(block: suspend () -> T): ChatResult<T> =
-    try {
-      ChatResult.Ok(block())
-    } catch (error: HttpException) {
-      ChatResult.Failed(failureFrom(error))
-    } catch (_: IOException) {
-      ChatResult.Failed(ChatFailure(FailReason.OFFLINE, null, ChatError.forCode(ChatError.OFFLINE)))
-    } catch (_: SerializationException) {
-      ChatResult.Failed(ChatFailure(FailReason.UNAVAILABLE, null, ChatError.forCode("server_error")))
-    }
+  private suspend fun <T> call(block: suspend () -> T): ChatResult<T> = apiCall(tokens, block)
+}
 
-  private fun failureFrom(error: HttpException): ChatFailure {
-    if (error.code() == HTTP_UNAUTHORIZED) {
-      tokens.clear()
-      return ChatFailure(FailReason.SESSION_ENDED, null, ChatError.forCode(ChatError.SESSION_ENDED))
-    }
-    val code = readCode(error) ?: if (error.code() == HTTP_TOO_MANY) "too_fast" else null
-    val reason = if (error.code() >= 500) FailReason.UNAVAILABLE else FailReason.REJECTED
-    return ChatFailure(reason, code, ChatError.forCode(code))
+/**
+ * Runs one request and turns failures into a [ChatResult]: offline, signed out, or the server's
+ * fixed code. Shared by every gateway that talks to the backend.
+ */
+internal suspend fun <T> apiCall(tokens: TokenStore, block: suspend () -> T): ChatResult<T> =
+  try {
+    ChatResult.Ok(block())
+  } catch (error: HttpException) {
+    ChatResult.Failed(failureFrom(tokens, error))
+  } catch (_: IOException) {
+    ChatResult.Failed(ChatFailure(FailReason.OFFLINE, null, ChatError.forCode(ChatError.OFFLINE)))
+  } catch (_: SerializationException) {
+    ChatResult.Failed(ChatFailure(FailReason.UNAVAILABLE, null, ChatError.forCode("server_error")))
   }
 
-  private fun readCode(error: HttpException): String? =
-    try {
-      val body = error.response()?.errorBody()?.string() ?: return null
-      val detail = ApiJson.parseToJsonElement(body).jsonObject["detail"] as? JsonObject
-      (detail?.get("code") as? JsonPrimitive)?.contentOrNull
-    } catch (_: IOException) {
-      null
-    } catch (_: IllegalArgumentException) {
-      null
-    }
+private fun failureFrom(tokens: TokenStore, error: HttpException): ChatFailure {
+  if (error.code() == HTTP_UNAUTHORIZED) {
+    tokens.clear()
+    return ChatFailure(FailReason.SESSION_ENDED, null, ChatError.forCode(ChatError.SESSION_ENDED))
+  }
+  val code = readCode(error) ?: if (error.code() == HTTP_TOO_MANY) "too_fast" else null
+  val reason = if (error.code() >= 500) FailReason.UNAVAILABLE else FailReason.REJECTED
+  return ChatFailure(reason, code, ChatError.forCode(code))
 }
+
+private fun readCode(error: HttpException): String? =
+  try {
+    val body = error.response()?.errorBody()?.string() ?: return null
+    val detail = ApiJson.parseToJsonElement(body).jsonObject["detail"] as? JsonObject
+    (detail?.get("code") as? JsonPrimitive)?.contentOrNull
+  } catch (_: IOException) {
+    null
+  } catch (_: IllegalArgumentException) {
+    null
+  }
 
 internal fun ChatResponse.toSummary(): ChatSummary? {
   val known = providerFromApi(provider) ?: return null
