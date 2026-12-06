@@ -107,6 +107,8 @@ data class AgentRun(
   val steps: List<RunStep> = emptyList(),
   /** For a team member's run, the run of the lead that asked it. */
   val parentRunId: String? = null,
+  /** Set when an automation started the run. */
+  val automationId: String? = null,
 )
 
 /** Wording for an agent's codes, falling back to the chat wording for provider codes. */

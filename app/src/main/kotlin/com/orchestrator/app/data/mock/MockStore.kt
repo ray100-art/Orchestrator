@@ -177,55 +177,6 @@ class MockStore(private val scope: CoroutineScope) {
         CompareAnswer(provider, sampleReply(provider, prompt), 2 + index, 1.4f + index * 0.6f)
       }
 
-  // Automations
-
-  fun setAutomationEnabled(id: String, enabled: Boolean) = updateAutomation(id) { it.copy(enabled = enabled) }
-
-  fun runAutomationNow(id: String) {
-    val failed = _state.value.offline
-    val result =
-      if (failed) AutomationRun("Now", "Couldn't start: you're offline", false)
-      else AutomationRun("Now", "Finished, 1¢", true)
-    updateAutomation(id) { automation ->
-      automation.copy(
-        history = listOf(result) + automation.history,
-        lastRun = if (failed) automation.lastRun else "Just now",
-      )
-    }
-  }
-
-  fun draftAutomation(request: String): Automation {
-    val text = request.trim()
-    val daily = text.contains("day", ignoreCase = true) || text.contains("morning", ignoreCase = true)
-    val trigger = if (daily) "Every day at 8:00" else "Every Monday at 9:00"
-    return Automation(
-      id = "draft",
-      name = text.take(40).ifEmpty { "New automation" },
-      trigger = trigger,
-      enabled = false,
-      lastRun = "Never",
-      steps =
-        listOf(
-          AutomationStep(trigger, StepKind.TRIGGER),
-          AutomationStep("Gather what the request needs", StepKind.TOOL),
-          AutomationStep("Write the result", StepKind.AI),
-          AutomationStep("Ask you before anything goes out", StepKind.APPROVAL),
-        ),
-      history = emptyList(),
-    )
-  }
-
-  fun saveAutomation(draft: Automation): String {
-    val automation = draft.copy(id = newId("auto"), enabled = true)
-    _state.update { it.copy(automations = listOf(automation) + it.automations) }
-    return automation.id
-  }
-
-  private fun updateAutomation(id: String, change: (Automation) -> Automation) =
-    _state.update { state ->
-      state.copy(automations = state.automations.map { if (it.id == id) change(it) else it })
-    }
-
   // API keys
 
   /** Lets the sample chat screens see which providers really have keys. */

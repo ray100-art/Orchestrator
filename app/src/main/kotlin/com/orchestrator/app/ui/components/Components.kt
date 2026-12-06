@@ -30,12 +30,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.CallSplit
-import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.NotificationsNone
-import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,7 +52,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.orchestrator.app.data.mock.Provider
-import com.orchestrator.app.data.mock.StepKind
 import com.orchestrator.app.ui.theme.color
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -182,19 +177,6 @@ fun SampleNotice(text: String, modifier: Modifier = Modifier) {
   }
 }
 
-@Composable
-fun StepKindIcon(kind: StepKind, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
-  val icon =
-    when (kind) {
-      StepKind.TRIGGER -> Icons.Outlined.AccountTree
-      StepKind.AI -> Icons.Outlined.AutoAwesome
-      StepKind.TOOL -> Icons.Outlined.Build
-      StepKind.CONDITION -> Icons.AutoMirrored.Outlined.CallSplit
-      StepKind.APPROVAL -> Icons.Outlined.PanTool
-    }
-  Icon(icon, contentDescription = kind.label, tint = tint, modifier = Modifier.size(20.dp))
-}
-
 /** Shown when a saved screen points at something that no longer exists. */
 @Composable
 fun MissingItem(title: String, onBack: () -> Unit) {
@@ -202,7 +184,7 @@ fun MissingItem(title: String, onBack: () -> Unit) {
     EmptyState(
       Icons.Outlined.AutoAwesome,
       "This is no longer here",
-      "Sample items you added disappear when the app restarts.",
+      "It may have been deleted. Go back to see what's there now.",
       Modifier.padding(padding),
     )
   }

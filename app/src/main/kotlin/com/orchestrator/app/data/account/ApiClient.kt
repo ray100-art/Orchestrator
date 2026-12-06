@@ -1,6 +1,7 @@
 package com.orchestrator.app.data.account
 
 import com.orchestrator.app.data.agent.AgentApi
+import com.orchestrator.app.data.automation.AutomationApi
 import com.orchestrator.app.data.chat.ChatApi
 import com.orchestrator.app.data.chat.ReplyStreamer
 import java.io.IOException
@@ -88,6 +89,7 @@ internal class ApiClients(
   /** For uploading exports, which can be large and take the server a while to read. */
   val uploads: ChatApi,
   val agents: AgentApi,
+  val automations: AutomationApi,
 )
 
 /** There is deliberately no logging interceptor: these requests carry API keys, tokens and chats. */
@@ -131,6 +133,7 @@ internal fun createClients(baseUrl: String, tokens: TokenStore): ApiClients {
         .client(client.newBuilder().readTimeout(TOOL_SERVER_SECONDS, TimeUnit.SECONDS).build())
         .build()
         .create(AgentApi::class.java),
+    automations = retrofit.create(AutomationApi::class.java),
   )
 }
 

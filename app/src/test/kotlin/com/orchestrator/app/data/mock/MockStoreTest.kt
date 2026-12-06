@@ -162,18 +162,6 @@ class MockStoreTest {
   }
 
   @Test
-  fun aDraftAutomationIsOnlyAddedOnceItIsSaved() = runStoreTest { store ->
-    val before = store.state.value.automations.size
-    val draft = store.draftAutomation("Every morning send me a summary")
-    assertEquals(before, store.state.value.automations.size)
-    assertEquals("Every day at 8:00", draft.trigger)
-
-    val id = store.saveAutomation(draft)
-    assertEquals(before + 1, store.state.value.automations.size)
-    assertTrue(store.state.value.automation(id)!!.enabled)
-  }
-
-  @Test
   fun resetRestoresSampleDataAndCancelsActiveWork() = runStoreTest { store ->
     store.deleteKey(Provider.CLAUDE)
     store.send("chat-spanish", "La cuenta, por favor")
