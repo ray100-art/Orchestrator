@@ -57,7 +57,7 @@ class ApiChatGatewayTest {
     server.start()
     tokens = MemoryTokens(SessionTokens("access", "refresh"))
     val clients = createClients(server.url("/").toString(), tokens)
-    gateway = ApiChatGateway(clients.chat, clients.streamer, tokens)
+    gateway = ApiChatGateway(clients.chat, clients.streamer, tokens, clients.uploads)
   }
 
   @After fun tearDown() = server.shutdown()
@@ -69,7 +69,86 @@ class ApiChatGatewayTest {
     assertEquals(listOf("c1"), page.chats.map { it.id })
     assertEquals(Provider.CLAUDE, page.chats[0].provider)
     assertEquals("abc", page.nextCursor)
-    assertEquals("Bearer access", server.takeRequest().getHeader("Authorization"))
+    val request = server.takeRequest()
+    assertEquals("Bearer access", request.getHeader("Authorization"))
+    // Imported chats are in the Library, not the Chats tab.
+    assertEquals("here", request.requestUrl?.queryParameter("origin"))
+  }
+
+  @Test
+  fun listsImportedChatsWithWhereTheyCameFrom() = runBlocking {
+    val imported = CHAT.replace("\"model\":\"claude-x\"", "\"model\":\"claude-x\",\"imported_from\":\"claude\"")
+    server.enqueue(json("""{"chats":[$imported],"next_cursor":null}"""))
+    val page = (gateway.importedChats() as ChatResult.Ok).value
+    assertEquals(ExportSource.CLAUDE, page.chats.single().importedFrom)
+    assertEquals("imported", server.takeRequest().requestUrl?.queryParameter("origin"))
+  }
+
+  @Test
+  fun searchKeepsOnlyHighlightsThatFitTheText() = runBlocking {
+    server.enqueue(
+      json(
+        """{"hits":[{"chat_id":"c1","title":"Tomato soil","provider":"openai","model":"gpt-x",""" +
+          """"imported_from":"chatgpt","updated_at":"2026-11-20T10:00:00Z","message_id":"m1","role":"user",""" +
+          """"snippet":{"text":"Which tomatoes grow?","highlights":[[6,14],[30,40],[5,2]]},""" +
+          """"title_highlights":[[0,6]]},""" +
+          """{"chat_id":"c2","title":"x","provider":"mystery","model":"m","updated_at":"2026-11-20T10:00:00Z"}]}"""
+      )
+    )
+    val hit = (gateway.search("tomat & | !") as ChatResult.Ok).value.single()
+    assertEquals(ExportSource.CHATGPT, hit.importedFrom)
+    assertEquals(listOf(0 until 6), hit.titleHighlights)
+    assertEquals(listOf(6 until 14), hit.snippetHighlights)
+    assertEquals("tomatoes", hit.snippet!!.substring(hit.snippetHighlights[0]))
+    assertEquals(Role.USER, hit.snippetRole)
+    assertEquals("gpt-x", hit.toSummary().model)
+    // The query is sent as it was typed. The server takes only letters and digits from it.
+    assertEquals("tomat & | !", server.takeRequest().requestUrl?.queryParameter("q"))
+  }
+
+  @Test
+  fun importsUploadTheFileAsItIs() = runBlocking {
+    server.enqueue(json("""{"chats_added":3,"chats_skipped":1,"messages_added":20}"""))
+    val bytes = "[]".toByteArray()
+    val file =
+      object : ExportFile {
+        override val size = bytes.size.toLong()
+
+        override fun open() = bytes.inputStream()
+      }
+    val summary = (gateway.importExport(ExportSource.CLAUDE, file) as ChatResult.Ok).value
+    assertEquals(ImportSummary(3, 1, 20), summary)
+    val request = server.takeRequest()
+    assertEquals("/v1/imports?source=claude", request.path)
+    assertEquals("[]", request.body.readUtf8())
+    assertEquals("application/octet-stream", request.getHeader("Content-Type"))
+  }
+
+  @Test
+  fun anExportTooLargeIsRefusedBeforeUploading() = runBlocking {
+    val file =
+      object : ExportFile {
+        override val size = MAX_EXPORT_BYTES + 1
+
+        override fun open() = error("Shouldn't be read")
+      }
+    val failed = gateway.importExport(ExportSource.CHATGPT, file) as ChatResult.Failed
+    assertEquals("export_too_large", failed.failure.code)
+    assertEquals(0, server.requestCount)
+  }
+
+  @Test
+  fun anImportRefusedByTheServerKeepsItsCode() = runBlocking {
+    server.enqueue(json("""{"detail":{"code":"not_an_export","message":"x"}}""", code = 422))
+    val file =
+      object : ExportFile {
+        override val size: Long? = null
+
+        override fun open() = "nope".byteInputStream()
+      }
+    val failed = gateway.importExport(ExportSource.CHATGPT, file) as ChatResult.Failed
+    assertEquals("not_an_export", failed.failure.code)
+    assertTrue(failed.failure.error.message.contains("isn't a chat export"))
   }
 
   @Test

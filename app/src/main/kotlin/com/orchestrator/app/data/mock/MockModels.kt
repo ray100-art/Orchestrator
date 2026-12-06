@@ -110,13 +110,7 @@ sealed interface SaveKeyResult {
   data class Failed(val message: String) : SaveKeyResult
 }
 
-enum class ImportStage { IDLE, READING, DONE }
-
-data class ImportJob(val provider: Provider, val stage: ImportStage, val progress: Float, val chatsAdded: Int)
-
 data class CompareAnswer(val provider: Provider, val text: String, val costCents: Int, val seconds: Float)
-
-data class SearchHit(val chat: Chat, val snippet: String)
 
 data class MockState(
   val offline: Boolean,
@@ -125,7 +119,6 @@ data class MockState(
   val runs: List<Run>,
   val automations: List<Automation>,
   val keys: List<ProviderKey>,
-  val importJob: ImportJob?,
   val monthlyLimitCents: Int,
   val spentByProviderCents: Map<Provider, Int>,
 ) {

@@ -214,24 +214,6 @@ class MockStoreTest {
   }
 
   @Test
-  fun searchFindsMessagesInAnyChatRegardlessOfCase() = runStoreTest { store ->
-    assertEquals(listOf("chat-garden"), store.search("TOMATOES").map { it.chat.id })
-    assertTrue(store.search("no such words").isEmpty())
-    assertTrue(store.search("   ").isEmpty())
-  }
-
-  @Test
-  fun importAddsAChatToTheLibrary() = runStoreTest { store ->
-    val before = store.state.value.chats.count { it.importedFrom != null }
-    store.startImport(Provider.GEMINI)
-    assertEquals(ImportStage.READING, store.state.value.importJob?.stage)
-    advanceUntilIdle()
-
-    assertEquals(ImportStage.DONE, store.state.value.importJob?.stage)
-    assertEquals(before + 1, store.state.value.chats.count { it.importedFrom != null })
-  }
-
-  @Test
   fun aDraftAutomationIsOnlyAddedOnceItIsSaved() = runStoreTest { store ->
     val before = store.state.value.automations.size
     val draft = store.draftAutomation("Every morning send me a summary")

@@ -78,14 +78,18 @@ data class ChatsState(
   val open: Map<String, OpenChat> = emptyMap(),
   val models: ModelsState = ModelsState(),
   val compare: CompareState? = null,
-)
+  /** Chats opened from elsewhere, such as imported chats found in the Library. */
+  val elsewhere: Map<String, ChatSummary> = emptyMap(),
+) {
+  fun summary(chatId: String): ChatSummary? = list.chats.firstOrNull { it.id == chatId } ?: elsewhere[chatId]
+}
 
 /**
  * The chats list, open chats, model choices and comparisons, backed by the server.
  *
- * Replies stream into [state] as they arrive. Stopping a reply closes its connection, which the
- * server treats as stop. A message that may not have arrived keeps its ID, so sending it again
- * can't save it twice.
+ * Replies stream into [state] as they arrive, and carry on on the server if the connection drops.
+ * Stopping a reply asks the server to stop it, keeping the text so far. A message that may not
+ * have arrived keeps its ID, so sending it again can't save it twice.
  */
 class ChatController(
   private val gateway: () -> ChatGateway,
@@ -149,7 +153,14 @@ class ChatController(
     }
   }
 
-  fun chat(chatId: String): ChatSummary? = _state.value.list.chats.firstOrNull { it.id == chatId }
+  fun chat(chatId: String): ChatSummary? = _state.value.summary(chatId)
+
+  /** Keeps the details of a chat that isn't in the Chats list, so it can be opened. */
+  fun remember(summary: ChatSummary) {
+    if (_state.value.list.chats.none { it.id == summary.id }) {
+      _state.update { it.copy(elsewhere = it.elsewhere + (summary.id to summary)) }
+    }
+  }
 
   /** Returns a message to show, or null when renamed. */
   suspend fun rename(chatId: String, title: String): String? =
@@ -602,12 +613,21 @@ class ChatController(
     _state.update { it.copy(open = it.open + (chatId to change(it.open[chatId] ?: OpenChat()))) }
 
   private fun replaceSummary(summary: ChatSummary) =
-    updateList { list -> list.copy(chats = list.chats.map { if (it.id == summary.id) summary else it }) }
+    _state.update { state ->
+      state.copy(
+        list = state.list.copy(chats = state.list.chats.map { if (it.id == summary.id) summary else it }),
+        elsewhere = if (summary.id in state.elsewhere) state.elsewhere + (summary.id to summary) else state.elsewhere,
+      )
+    }
 
   private fun forget(chatId: String) {
     replyJobs.remove(chatId)?.cancel()
     _state.update { state ->
-      state.copy(list = state.list.copy(chats = state.list.chats.filterNot { it.id == chatId }), open = state.open - chatId)
+      state.copy(
+        list = state.list.copy(chats = state.list.chats.filterNot { it.id == chatId }),
+        open = state.open - chatId,
+        elsewhere = state.elsewhere - chatId,
+      )
     }
   }
 

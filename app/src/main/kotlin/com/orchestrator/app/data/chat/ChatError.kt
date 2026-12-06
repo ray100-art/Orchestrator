@@ -41,6 +41,16 @@ data class ChatError(
         "message_not_found" -> ChatError("That message no longer exists. Reload the chat.", canRetry = false)
         "message_id_in_use" -> ChatError("This message couldn't be sent. Try again.", canRetry = true)
         "too_fast" -> ChatError("You're sending messages very quickly. Wait a moment, then try again.", canRetry = true)
+        "export_too_large" ->
+          ChatError("This export is larger than 100 MB, so it can't be imported.", canRetry = false)
+        "not_an_export" ->
+          ChatError(
+            "This file isn't a chat export from that app. Choose the zip file from its data export email.",
+            canRetry = false,
+          )
+        "export_damaged" -> ChatError("This file is damaged. Download the export again.", canRetry = false)
+        "import_in_progress" -> ChatError("This export is already being imported. Wait a moment.", canRetry = true)
+        "file_unreadable" -> ChatError("This file couldn't be opened on your phone.", canRetry = false)
         OFFLINE -> ChatError("You're offline. Your message wasn't sent.", canRetry = true)
         SESSION_ENDED -> ChatError("You've been signed out. Sign in again to continue.", canRetry = false)
         else -> ChatError("Something went wrong on the server. Try again shortly.", canRetry = true)

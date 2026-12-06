@@ -80,6 +80,13 @@ _DEFAULT_PAGE_SIZE = 30
 _MAX_PAGE_SIZE = 100
 
 
+class ChatOrigin(StrEnum):
+    """Where a chat started, for filtering the list."""
+
+    HERE = "here"
+    IMPORTED = "imported"
+
+
 class ChatErrorCode(StrEnum):
     """Fixed codes the app turns into its own wording. Provider failures add ProviderErrorCode."""
 
@@ -193,6 +200,8 @@ class ChatResponse(BaseModel):
     model: str
     created_at: datetime
     updated_at: datetime
+    # The app an imported chat came from, such as "chatgpt". None for chats started here.
+    imported_from: str | None = None
 
 
 class ChatPage(BaseModel):
@@ -228,6 +237,7 @@ def _chat_response(chat: Chat) -> ChatResponse:
         model=chat.model,
         created_at=chat.created_at,
         updated_at=chat.updated_at,
+        imported_from=chat.imported_from,
     )
 
 
@@ -392,8 +402,13 @@ async def list_chats(
     db: Database,
     limit: Annotated[int, Query(ge=1, le=_MAX_PAGE_SIZE)] = _DEFAULT_PAGE_SIZE,
     before: Annotated[str | None, Query(max_length=200)] = None,
+    origin: Annotated[ChatOrigin | None, Query()] = None,
 ) -> ChatPage:
     query = select(Chat).where(Chat.user_id == session.user_id)
+    if origin is ChatOrigin.HERE:
+        query = query.where(Chat.imported_from.is_(None))
+    elif origin is ChatOrigin.IMPORTED:
+        query = query.where(Chat.imported_from.is_not(None))
     if before is not None:
         when, chat_id = _decode_cursor(before)
         query = query.where(

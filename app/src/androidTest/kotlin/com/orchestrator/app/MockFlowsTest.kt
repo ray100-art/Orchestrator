@@ -41,7 +41,7 @@ class MockFlowsTest {
     listOf(
         "Automations" to "Morning news brief",
         "Agents" to "Research assistant",
-        "Library" to "Imported chats",
+        "Library" to "No imported chats",
         "Settings" to "API keys",
       )
       .forEach { (tab, content) ->
@@ -93,11 +93,18 @@ class MockFlowsTest {
   }
 
   @Test
-  fun searchFindsAnImportedChat() {
+  fun searchFindsAChatByTheStartOfAWord() {
+    rule.onNodeWithText("New chat").performClick()
+    waitForText("Message")
+    rule.onNodeWithText("Message").performTextInput("Tomatoes for a small balcony?")
+    rule.onNodeWithContentDescription("Send").performClick()
+    waitForText("sample reply")
+    rule.onNodeWithContentDescription("Back").performClick()
+
     openTab("Library")
     waitForText("Search all your chats")
-    rule.onNodeWithText("Search all your chats").performTextInput("tomatoes")
-    waitForText("Vegetable garden layout")
+    rule.onNodeWithText("Search all your chats").performTextInput("balc")
+    waitForText("Tomatoes for a small balcony?")
   }
 
   @Test

@@ -11,8 +11,6 @@ import kotlinx.coroutines.launch
 private const val WORD_DELAY_MS = 45L
 private const val STEP_DELAY_MS = 1100L
 private const val KEY_CHECK_DELAY_MS = 900L
-private const val IMPORT_TICK_MS = 250L
-private const val IMPORT_TICKS = 10
 private const val MIN_KEY_LENGTH = 12
 
 /**
@@ -182,61 +180,6 @@ class MockStore(private val scope: CoroutineScope) {
       .mapIndexed { index, provider ->
         CompareAnswer(provider, sampleReply(provider, prompt), 2 + index, 1.4f + index * 0.6f)
       }
-
-  // Search
-
-  fun search(query: String): List<SearchHit> {
-    val term = query.trim()
-    if (term.isEmpty()) return emptyList()
-    return _state.value.chats.mapNotNull { chat ->
-      val message = chat.messages.firstOrNull { it.text.contains(term, ignoreCase = true) }
-      when {
-        message != null -> SearchHit(chat, message.text)
-        chat.title.contains(term, ignoreCase = true) -> SearchHit(chat, chat.messages.lastOrNull()?.text.orEmpty())
-        else -> null
-      }
-    }
-  }
-
-  // Importing
-
-  fun startImport(provider: Provider) {
-    if (_state.value.offline) return
-    _state.update { it.copy(importJob = ImportJob(provider, ImportStage.READING, 0f, 0)) }
-    scope.launch {
-      repeat(IMPORT_TICKS) { tick ->
-        delay(IMPORT_TICK_MS)
-        _state.update { state ->
-          state.copy(importJob = state.importJob?.copy(progress = (tick + 1f) / IMPORT_TICKS))
-        }
-      }
-      val imported =
-        Chat(
-          newId("chat"),
-          "Imported from ${provider.label}: recipe ideas",
-          provider,
-          "9 Jan 2025",
-          listOf(
-            Message(newId("m"), MessageRole.USER, "Give me sourdough recipe ideas."),
-            Message(
-              newId("m"),
-              MessageRole.ASSISTANT,
-              "Try a rye loaf, a seeded loaf and a soft sandwich loaf.",
-              provider,
-            ),
-          ),
-          importedFrom = provider,
-        )
-      _state.update { state ->
-        state.copy(
-          chats = state.chats + imported,
-          importJob = ImportJob(provider, ImportStage.DONE, 1f, 1),
-        )
-      }
-    }
-  }
-
-  fun clearImport() = _state.update { it.copy(importJob = null) }
 
   // Agents and runs
 

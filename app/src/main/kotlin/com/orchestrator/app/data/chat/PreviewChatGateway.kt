@@ -6,12 +6,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 private const val WORD_DELAY_MS = 40L
+private const val IMPORT_DELAY_MS = 800L
+private val WORD = Regex("[\\p{L}\\p{N}]+")
 
 /**
  * Debug builds only: chats on this phone, with sample replies, for trying the screens without a
  * server. Works like the real API, including versions, so the screens behave the same.
  */
-internal class PreviewChatGateway(private val hasKey: (Provider) -> Boolean) : ChatGateway {
+internal class PreviewChatGateway(private val hasKey: (Provider) -> Boolean) : ChatGateway, LibraryGateway {
   private class Stored(var summary: ChatSummary, var activeLeaf: String? = null)
 
   private val chats = mutableListOf<Stored>()
@@ -28,8 +30,64 @@ internal class PreviewChatGateway(private val hasKey: (Provider) -> Boolean) : C
   private fun notFound(): ChatResult.Failed =
     ChatResult.Failed(ChatFailure(com.orchestrator.app.data.account.FailReason.REJECTED, "chat_not_found", ChatError.forCode("chat_not_found")))
 
-  override suspend fun listChats(before: String?): ChatResult<ChatPage> =
-    ChatResult.Ok(ChatPage(chats.map { it.summary }.sortedByDescending { it.updatedAt }, null))
+  override suspend fun listChats(before: String?): ChatResult<ChatPage> = page { it.importedFrom == null }
+
+  override suspend fun importedChats(before: String?): ChatResult<ChatPage> = page { it.importedFrom != null }
+
+  private fun page(keep: (ChatSummary) -> Boolean): ChatResult<ChatPage> =
+    ChatResult.Ok(ChatPage(chats.map { it.summary }.filter(keep).sortedByDescending { it.updatedAt }, null))
+
+  /** Every word must start a word in the title or in one message, as on the server. */
+  override suspend fun search(query: String): ChatResult<List<SearchHit>> {
+    val words = WORD.findAll(query.lowercase()).map { it.value }.take(8).toList()
+    if (words.isEmpty()) return ChatResult.Ok(emptyList())
+    val hits =
+      chats.mapNotNull { chat ->
+        val title = chat.summary.title
+        val titleMarks = marks(title, words)
+        val message = all(chat.summary.id).firstOrNull { marks(it.text, words).size >= words.size }
+        val titleMatches = words.all { word -> WORD.findAll(title.lowercase()).any { it.value.startsWith(word) } }
+        if (!titleMatches && message == null) return@mapNotNull null
+        SearchHit(
+          chatId = chat.summary.id,
+          title = title,
+          provider = chat.summary.provider,
+          model = chat.summary.model,
+          importedFrom = chat.summary.importedFrom,
+          updatedAt = chat.summary.updatedAt,
+          titleHighlights = titleMarks,
+          snippet = message?.text?.replace('\n', ' '),
+          snippetHighlights = message?.let { marks(it.text, words) }.orEmpty(),
+          snippetRole = message?.role,
+        )
+      }
+    return ChatResult.Ok(hits.sortedByDescending { it.titleHighlights.isNotEmpty() })
+  }
+
+  private fun marks(text: String, words: List<String>): List<IntRange> =
+    WORD.findAll(text.lowercase()).filter { found -> words.any { found.value.startsWith(it) } }.map { it.range }.toList()
+
+  /** No file is read here: each import adds one sample chat, as if from the chosen app. */
+  override suspend fun importExport(source: ExportSource, file: ExportFile): ChatResult<ImportSummary> {
+    delay(IMPORT_DELAY_MS)
+    val summary =
+      ChatSummary(id("chat"), "Sourdough starter help", source.provider, source.provider.sampleModel, now(), source)
+    chats += Stored(summary)
+    val question = ChatMessage(id("m"), null, Role.USER, "My sourdough starter smells like nail polish. Is it ruined?", null, null, ReplyStatus.COMPLETE)
+    val answer =
+      ChatMessage(
+        id("m"),
+        question.id,
+        Role.ASSISTANT,
+        "Not ruined, just **hungry**. Feed it twice a day for a few days and the smell will fade.",
+        source.provider,
+        "imported",
+        ReplyStatus.COMPLETE,
+      )
+    messages[summary.id] = mutableListOf(question, answer)
+    chats.last().activeLeaf = answer.id
+    return ChatResult.Ok(ImportSummary(chatsAdded = 1, chatsSkipped = 0, messagesAdded = 2))
+  }
 
   override suspend fun createChat(provider: Provider, model: String, title: String?): ChatResult<ChatSummary> {
     val summary = ChatSummary(id("chat"), title ?: "New chat", provider, model, now())

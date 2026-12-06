@@ -9,7 +9,39 @@ data class ChatSummary(
   val model: String,
   /** ISO time from the server, in UTC. */
   val updatedAt: String,
+  /** Where an imported chat came from. Null for chats started here. */
+  val importedFrom: ExportSource? = null,
 )
+
+/** The apps whose chat exports can be imported. */
+enum class ExportSource(val apiName: String, val label: String, val provider: Provider) {
+  CHATGPT("chatgpt", "ChatGPT", Provider.CHATGPT),
+  CLAUDE("claude", "Claude", Provider.CLAUDE);
+
+  companion object {
+    fun fromApi(name: String?): ExportSource? = entries.firstOrNull { it.apiName == name }
+  }
+}
+
+/** One chat found by a search, with its best-matching message. */
+data class SearchHit(
+  val chatId: String,
+  val title: String,
+  val provider: Provider,
+  val model: String,
+  val importedFrom: ExportSource?,
+  val updatedAt: String,
+  /** Where the search words appear in [title]. */
+  val titleHighlights: List<IntRange>,
+  /** Part of the best-matching message, or null when only the title matched. */
+  val snippet: String?,
+  val snippetHighlights: List<IntRange>,
+  val snippetRole: Role?,
+) {
+  fun toSummary() = ChatSummary(chatId, title, provider, model, updatedAt, importedFrom)
+}
+
+data class ImportSummary(val chatsAdded: Int, val chatsSkipped: Int, val messagesAdded: Int)
 
 enum class Role { USER, ASSISTANT }
 

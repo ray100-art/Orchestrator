@@ -50,6 +50,7 @@ import com.orchestrator.app.data.account.PreviewGateway
 import com.orchestrator.app.data.account.createClients
 import com.orchestrator.app.data.chat.ApiChatGateway
 import com.orchestrator.app.data.chat.ChatController
+import com.orchestrator.app.data.chat.LibraryController
 import com.orchestrator.app.data.chat.PreviewChatGateway
 import com.orchestrator.app.data.mock.MockStore
 import com.orchestrator.app.ui.agents.AgentDetailScreen
@@ -63,7 +64,6 @@ import com.orchestrator.app.ui.chats.ChatDetailScreen
 import com.orchestrator.app.ui.chats.ChatsScreen
 import com.orchestrator.app.ui.chats.CompareScreen
 import com.orchestrator.app.ui.library.ImportScreen
-import com.orchestrator.app.ui.library.ImportedChatScreen
 import com.orchestrator.app.ui.library.LibraryScreen
 import com.orchestrator.app.ui.settings.AccountScreen
 import com.orchestrator.app.ui.settings.AddKeyScreen
@@ -77,7 +77,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   val store = MockStore(viewModelScope)
   private val tokens = KeystoreTokenStore(application)
   private val clients = createClients(BuildConfig.API_BASE_URL, tokens)
-  private val apiChats = ApiChatGateway(clients.chat, clients.streamer, tokens)
+  private val apiChats = ApiChatGateway(clients.chat, clients.streamer, tokens, clients.uploads)
   private val previewChats = PreviewChatGateway { provider -> store.state.value.usableKey(provider) != null }
   val account =
     AccountController(
@@ -90,6 +90,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
   val chats =
     ChatController(
+      gateway = { if (account.state.value.preview) previewChats else apiChats },
+      scope = viewModelScope,
+      onSessionEnded = account::sessionEnded,
+    )
+  val library =
+    LibraryController(
       gateway = { if (account.state.value.preview) previewChats else apiChats },
       scope = viewModelScope,
       onSessionEnded = account::sessionEnded,
@@ -127,6 +133,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   fun resetSampleData() {
     store.reset()
     chats.reset()
+    library.reset()
     reportConnection(connectivity.activeNetwork != null)
   }
 
@@ -181,6 +188,7 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
   val store = viewModel.store
   val state by store.state.collectAsStateWithLifecycle()
   val chatState by viewModel.chats.state.collectAsStateWithLifecycle()
+  val libraryState by viewModel.library.state.collectAsStateWithLifecycle()
   val current = backStack.lastOrNull()
   val showTabs = current in MainTabs
 
@@ -229,18 +237,19 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
           entry<Chats> { ChatsScreen(chatState, viewModel.chats, state.pendingApprovals.size, nav) }
           entry<Agents> { AgentsScreen(state, nav) }
           entry<Automations> { AutomationsScreen(state, store, nav) }
-          entry<Library> { LibraryScreen(state, store, nav) }
+          entry<Library> {
+            LibraryScreen(libraryState, viewModel.library, viewModel.chats, state.pendingApprovals.size, nav)
+          }
           entry<Settings> { SettingsScreen(state, store, account, nav) }
           entry<ChatDetail> { ChatDetailScreen(it.chatId, chatState, viewModel.chats, nav) }
           entry<NewChat> { ChatDetailScreen(null, chatState, viewModel.chats, nav) }
           entry<Compare> { CompareScreen(it.prompt, chatState, viewModel.chats, nav) }
-          entry<ImportedChat> { ImportedChatScreen(it.chatId, state, nav) }
           entry<AgentDetail> { AgentDetailScreen(it.agentId, state, store, nav) }
           entry<RunDetail> { RunDetailScreen(it.runId, state, store, nav) }
           entry<Approvals> { ApprovalsScreen(state, store, nav) }
           entry<AutomationDetail> { AutomationDetailScreen(it.automationId, state, store, nav) }
           entry<NewAutomation> { NewAutomationScreen(it.request, store, nav) }
-          entry<ImportChats> { ImportScreen(state, store, nav) }
+          entry<ImportChats> { ImportScreen(libraryState, viewModel.library, state.offline, account.preview, nav) }
           entry<ApiKeys> { ApiKeysScreen(account, controller, nav) }
           entry<AddKey> { AddKeyScreen(it.provider, account.preview, controller, nav) }
           entry<Usage> { UsageScreen(state, store, nav) }
