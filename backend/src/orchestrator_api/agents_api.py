@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from orchestrator_api.agent_runs import (
     MAX_ACTIVE_RUNS_PER_PERSON,
+    MAX_TASK_CHARACTERS,
+    MAX_TEAM_MEMBERS,
     AgentRunner,
     tokens_this_month,
 )
@@ -25,6 +27,7 @@ from orchestrator_api.agent_tools import (
 from orchestrator_api.auth import CurrentSession, Database
 from orchestrator_api.models import (
     Agent,
+    AgentMember,
     AgentToolServer,
     Provider,
     ProviderKey,
@@ -45,7 +48,6 @@ approvals_router = APIRouter(prefix="/v1/approvals")
 MAX_TOOL_SERVERS_PER_PERSON = 20
 MAX_AGENTS_PER_PERSON = 50
 MAX_INSTRUCTIONS_CHARACTERS = 8_000
-MAX_TASK_CHARACTERS = 8_000
 MAX_TOKEN_CHARACTERS = 4_000
 DEFAULT_MONTHLY_TOKEN_BUDGET = 1_000_000
 MAX_MONTHLY_TOKEN_BUDGET = 1_000_000_000
@@ -66,6 +68,7 @@ class AgentErrorCode(StrEnum):
     BUDGET_REACHED = "budget_reached"
     NOT_WAITING = "not_waiting"
     RUN_IN_PROGRESS = "run_in_progress"
+    PART_OF_TEAM_RUN = "part_of_team_run"
 
 
 def _error(status_code: int, code: AgentErrorCode | str, message: str) -> HTTPException:
@@ -321,6 +324,8 @@ class AgentResponse(BaseModel):
     tokens_used_this_month: int
     search_chats: bool
     tool_server_ids: list[uuid.UUID]
+    # The agents in its team, if it leads one.
+    member_ids: list[uuid.UUID]
     created_at: datetime
     updated_at: datetime
 
@@ -342,6 +347,7 @@ class CreateAgentRequest(BaseModel):
     )
     search_chats: bool = False
     tool_server_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+    member_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_TEAM_MEMBERS)
 
     _name = field_validator("name")(_name)
     _model = field_validator("model")(_model)
@@ -356,6 +362,7 @@ class UpdateAgentRequest(BaseModel):
     monthly_token_budget: int | None = Field(default=None, ge=1, le=MAX_MONTHLY_TOKEN_BUDGET)
     search_chats: bool | None = None
     tool_server_ids: list[uuid.UUID] | None = Field(default=None, max_length=20)
+    member_ids: list[uuid.UUID] | None = Field(default=None, max_length=MAX_TEAM_MEMBERS)
 
     @field_validator("name")
     @classmethod
@@ -392,6 +399,13 @@ async def _agent_responses(db: AsyncSession, agents: list[Agent]) -> list[AgentR
         )
         for agent_id, server_id in rows.all():
             links[agent_id].append(server_id)
+    members: dict[uuid.UUID, list[uuid.UUID]] = {a: [] for a in ids}
+    if ids:
+        rows = await db.execute(
+            select(AgentMember.agent_id, AgentMember.member_id).where(AgentMember.agent_id.in_(ids))
+        )
+        for agent_id, member_id in rows.all():
+            members[agent_id].append(member_id)
     return [
         AgentResponse(
             id=a.id,
@@ -403,6 +417,7 @@ async def _agent_responses(db: AsyncSession, agents: list[Agent]) -> list[AgentR
             tokens_used_this_month=used.get(a.id, 0),
             search_chats=a.search_chats,
             tool_server_ids=sorted(links[a.id]),
+            member_ids=sorted(members[a.id]),
             created_at=a.created_at,
             updated_at=a.updated_at,
         )
@@ -428,6 +443,26 @@ async def _set_servers(
     await db.execute(delete(AgentToolServer).where(AgentToolServer.agent_id == agent_id))
     for server_id in sorted(wanted):
         db.add(AgentToolServer(agent_id=agent_id, tool_server_id=server_id))
+
+
+async def _set_members(
+    db: AsyncSession, user_id: uuid.UUID, agent_id: uuid.UUID, member_ids: list[uuid.UUID]
+) -> None:
+    wanted = set(member_ids)
+    if agent_id in wanted:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "An agent can't be in its own team"
+        )
+    owned = set(
+        (
+            await db.scalars(select(Agent.id).where(Agent.user_id == user_id, Agent.id.in_(wanted)))
+        ).all()
+    )
+    if owned != wanted:
+        raise _not_found(AgentErrorCode.AGENT_NOT_FOUND, "Team member")
+    await db.execute(delete(AgentMember).where(AgentMember.agent_id == agent_id))
+    for member_id in sorted(wanted):
+        db.add(AgentMember(agent_id=agent_id, member_id=member_id))
 
 
 @agents_router.get("")
@@ -465,6 +500,7 @@ async def create_agent(
     db.add(agent)
     await db.flush()
     await _set_servers(db, session.user_id, agent.id, body.tool_server_ids)
+    await _set_members(db, session.user_id, agent.id, body.member_ids)
     await db.commit()
     return (await _agent_responses(db, [agent]))[0]
 
@@ -492,6 +528,8 @@ async def update_agent(
         agent.provider = body.provider.value
     if body.tool_server_ids is not None:
         await _set_servers(db, session.user_id, agent.id, body.tool_server_ids)
+    if body.member_ids is not None:
+        await _set_members(db, session.user_id, agent.id, body.member_ids)
     agent.updated_at = func.now()
     await db.commit()
     await db.refresh(agent)
@@ -527,6 +565,8 @@ class StepResponse(BaseModel):
     title: str
     detail: str
     result: str | None
+    # For a step that asked a team member: the member's run, to show its steps.
+    child_run_id: uuid.UUID | None
     created_at: datetime
 
 
@@ -545,6 +585,8 @@ class RunResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None
+    # Set for a team member's run: the run of the lead that asked it.
+    parent_run_id: uuid.UUID | None
 
 
 class RunDetailResponse(RunResponse):
@@ -585,6 +627,7 @@ def _run_response(run: Run, agent_name: str) -> RunResponse:
         created_at=run.created_at,
         updated_at=run.updated_at,
         finished_at=run.finished_at,
+        parent_run_id=run.parent_run_id,
     )
 
 
@@ -615,6 +658,7 @@ async def _detail(db: AsyncSession, run: Run, agent_name: str) -> RunDetailRespo
                 title=s.title,
                 detail=s.detail,
                 result=s.result,
+                child_run_id=s.child_run_id,
                 created_at=s.created_at,
             )
             for s in steps
@@ -626,7 +670,12 @@ async def _check_can_work(db: AsyncSession, user_id: uuid.UUID, agent: Agent) ->
     working = await db.scalar(
         select(func.count())
         .select_from(Run)
-        .where(Run.user_id == user_id, Run.status == RunStatus.RUNNING.value)
+        .where(
+            Run.user_id == user_id,
+            Run.status == RunStatus.RUNNING.value,
+            # A team counts once: its members work inside the lead's run.
+            Run.parent_run_id.is_(None),
+        )
     )
     if (working or 0) >= MAX_ACTIVE_RUNS_PER_PERSON:
         raise _error(
@@ -678,7 +727,7 @@ async def list_runs(
     query = (
         select(Run, Agent.name)
         .join(Agent, Agent.id == Run.agent_id)
-        .where(Run.user_id == session.user_id)
+        .where(Run.user_id == session.user_id, Run.parent_run_id.is_(None))
     )
     if agent_id is not None:
         query = query.where(Run.agent_id == agent_id)
@@ -732,17 +781,22 @@ async def answer_approval(
 async def stop_run(
     request: Request, run_id: uuid.UUID, session: CurrentSession, db: Database
 ) -> RunDetailResponse:
-    """Stops a run. Stopping one that has ended changes nothing."""
+    """Stops a run. Stopping one that has ended changes nothing.
+
+    Stopping a team member's run stops the whole team, since the member works inside its lead's run.
+    """
     user_id = session.user_id
     run, _ = await _owned_run(db, user_id, run_id)
+    lead_id = run.parent_run_id or run_id
     runner: AgentRunner = request.app.state.agent_runner
-    if runner.is_working(run_id):
-        await runner.stop(run_id)
+    if runner.is_working(lead_id):
+        await runner.stop(lead_id)
     # A run waiting for approval, or one this process isn't working on, is closed here.
+    team = select(Run.id).where((Run.id == lead_id) | (Run.parent_run_id == lead_id))
     await db.execute(
         update(Run)
         .where(
-            Run.id == run_id,
+            Run.id.in_(team),
             Run.status.in_([RunStatus.WAITING.value, RunStatus.RUNNING.value]),
         )
         .values(status=RunStatus.STOPPED.value, pending_approval=None, finished_at=func.now())
@@ -750,7 +804,7 @@ async def stop_run(
     await db.execute(
         update(RunStep)
         .where(
-            RunStep.run_id == run_id,
+            RunStep.run_id.in_(team),
             RunStep.status.in_([StepStatus.WAITING.value, StepStatus.RUNNING.value]),
         )
         .values(status=StepStatus.DECLINED.value)
@@ -766,6 +820,12 @@ async def delete_run(
     request: Request, run_id: uuid.UUID, session: CurrentSession, db: Database
 ) -> None:
     run, _ = await _owned_run(db, session.user_id, run_id)
+    if run.parent_run_id is not None:
+        raise _error(
+            status.HTTP_409_CONFLICT,
+            AgentErrorCode.PART_OF_TEAM_RUN,
+            "Delete the lead's run instead",
+        )
     if run.status == RunStatus.RUNNING or request.app.state.agent_runner.is_working(run_id):
         raise _error(status.HTTP_409_CONFLICT, AgentErrorCode.RUN_IN_PROGRESS, "Stop the run first")
     # Its steps and saved state go with it.

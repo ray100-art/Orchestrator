@@ -333,6 +333,20 @@ class AgentToolServer(Base):
     )
 
 
+class AgentMember(Base):
+    """An agent in another agent's team. The lead can hand a member part of its task."""
+
+    __tablename__ = "agent_members"
+    __table_args__ = (CheckConstraint("agent_id <> member_id", name="not_self"),)
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True
+    )
+    member_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
 class Run(_TimestampMixin, Base):
     """One task given to an agent. Its execution state is in the agent_checkpoint tables."""
 
@@ -343,6 +357,8 @@ class Run(_TimestampMixin, Base):
         Index("ix_runs_user_id_created_at", "user_id", "created_at"),
         Index("ix_runs_agent_id_created_at", "agent_id", "created_at"),
         Index("ix_runs_status", "status"),
+        # Also finds a lead's member runs, by its first column.
+        UniqueConstraint("parent_run_id", "parent_step_key", name="uq_runs_parent_step"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -361,6 +377,11 @@ class Run(_TimestampMixin, Base):
     # Seconds spent working, not counting time waiting for approval.
     seconds_worked: Mapped[int] = mapped_column(Integer, default=0)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set for a team member's run: the lead's run, and the lead's step that asked for it.
+    parent_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE")
+    )
+    parent_step_key: Mapped[str | None] = mapped_column(Text)
 
 
 class RunStep(Base):
@@ -383,6 +404,10 @@ class RunStep(Base):
     detail: Mapped[str] = mapped_column(Text, default="")
     # For a tool: what came back.
     result: Mapped[str | None] = mapped_column(Text)
+    # For a step that asked a team member: the member's run.
+    child_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
