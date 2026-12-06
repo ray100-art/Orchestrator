@@ -4,6 +4,7 @@ import com.orchestrator.app.data.account.SessionTokens
 import com.orchestrator.app.data.account.TokenStore
 import com.orchestrator.app.data.account.createClients
 import com.orchestrator.app.data.chat.ChatResult
+import com.orchestrator.app.data.mock.Provider
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -72,6 +73,27 @@ class ApiAutomationGatewayTest {
     val saved = (gateway.newWebhook("au1") as ChatResult.Ok).value
     assertEquals("https://api.example.com/v1/hooks/secret", saved.webhookUrl)
     assertEquals("/v1/automations/au1/webhook", server.takeRequest().path)
+  }
+
+  @Test
+  fun aDraftFillsTheFormAndAQuestionComesBack() = runBlocking {
+    server.enqueue(
+      json(
+        """{"draft":{"name":"News","task":"Summarise","agent_id":"a1","trigger":"schedule",""" +
+          """"schedule_days":[0,4],"schedule_time":"07:05","explanation":"Mon and Fri."},"question":null}"""
+      )
+    )
+    val proposed = (gateway.draft(" Every Monday ", Provider.CLAUDE, "claude-x") as ChatResult.Ok).value as DraftOutcome.Proposed
+    assertEquals(setOf(0, 4), proposed.draft.days)
+    assertEquals("a1", proposed.draft.agentId)
+    assertEquals("Mon and Fri.", proposed.explanation)
+    val request = server.takeRequest()
+    assertEquals("/v1/automations/draft", request.path)
+    assertEquals("""{"description":"Every Monday","provider":"anthropic","model":"claude-x"}""", request.body.readUtf8())
+
+    server.enqueue(json("""{"draft":null,"question":"How often?"}"""))
+    val asked = (gateway.draft("stuff", Provider.CLAUDE, "claude-x") as ChatResult.Ok).value
+    assertEquals(DraftOutcome.Question("How often?"), asked)
   }
 
   @Test

@@ -4,6 +4,7 @@ import com.orchestrator.app.data.account.FailReason
 import com.orchestrator.app.data.chat.ChatError
 import com.orchestrator.app.data.chat.ChatFailure
 import com.orchestrator.app.data.chat.ChatResult
+import com.orchestrator.app.data.mock.Provider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,10 @@ data class AutomationsState(
   val busy: Boolean = false,
   val notice: ChatError? = null,
   val webhook: WebhookAddress? = null,
+  /** A description is being turned into a draft. */
+  val drafting: Boolean = false,
+  /** The latest draft or question, until the edit screen takes it. */
+  val proposal: DraftOutcome? = null,
 ) {
   /** The automation with its runs when it has been opened, else its summary. */
   fun automation(id: String): AutomationInfo? = details[id] ?: automations.firstOrNull { it.id == id }
@@ -44,6 +49,24 @@ class AutomationsController(
   fun clearNotice() = _state.update { it.copy(notice = null) }
 
   fun dismissWebhook() = _state.update { it.copy(webhook = null) }
+
+  /** Asks the model to draft an automation. The result arrives as [AutomationsState.proposal]. */
+  fun draft(description: String, provider: Provider, model: String) {
+    if (description.isBlank() || _state.value.drafting) return
+    _state.update { it.copy(drafting = true, notice = null, proposal = null) }
+    scope.launch {
+      val result = gateway().draft(description, provider, model)
+      _state.update { it.copy(drafting = false) }
+      when (result) {
+        is ChatResult.Ok -> _state.update { it.copy(proposal = result.value) }
+        is ChatResult.Failed ->
+          if (!ended(result.failure)) _state.update { it.copy(notice = actionError(result.failure, provider.label)) }
+      }
+    }
+  }
+
+  /** The edit screen has put a draft into its fields. A question stays until the next draft. */
+  fun takeDraft() = _state.update { state -> if (state.proposal is DraftOutcome.Proposed) state.copy(proposal = null) else state }
 
   fun refresh() {
     scope.launch {
@@ -146,10 +169,10 @@ class AutomationsController(
       automationError(failure.code)
     }
 
-  private fun actionError(failure: ChatFailure): ChatError =
+  private fun actionError(failure: ChatFailure, providerName: String = "The provider"): ChatError =
     when {
       failure.reason == FailReason.OFFLINE -> ChatError("You're offline. Try again when you're back online.", canRetry = true)
       failure.code == "too_fast" -> ChatError("That was a lot of requests at once. Wait a moment, then try again.", canRetry = true)
-      else -> automationError(failure.code)
+      else -> automationError(failure.code, providerName)
     }
 }

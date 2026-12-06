@@ -1,10 +1,12 @@
 package com.orchestrator.app.data.automation
 
 import com.orchestrator.app.data.account.TokenStore
+import com.orchestrator.app.data.account.apiName
 import com.orchestrator.app.data.agent.AgentRun
 import com.orchestrator.app.data.agent.toRun
 import com.orchestrator.app.data.chat.ChatResult
 import com.orchestrator.app.data.chat.apiCall
+import com.orchestrator.app.data.mock.Provider
 
 interface AutomationGateway {
   suspend fun automations(): ChatResult<List<AutomationInfo>>
@@ -20,6 +22,9 @@ interface AutomationGateway {
   suspend fun newWebhook(id: String): ChatResult<SavedAutomation>
 
   suspend fun delete(id: String): ChatResult<Unit>
+
+  /** Drafts an automation from [description] with the person's key. Nothing is saved. */
+  suspend fun draft(description: String, provider: Provider, model: String): ChatResult<DraftOutcome>
 }
 
 /** Talks to the server. [serverUrl] turns a webhook's path into the full address to share. */
@@ -56,6 +61,27 @@ internal class ApiAutomationGateway(
   override suspend fun newWebhook(id: String) = call { saved(api.newWebhook(id)) }
 
   override suspend fun delete(id: String) = call { api.delete(id) }
+
+  override suspend fun draft(description: String, provider: Provider, model: String) = call {
+    val response = api.draft(DraftRequestBody(description.trim(), provider.apiName, model))
+    val found = response.draft
+    val trigger = found?.let { AutomationTrigger.fromApi(it.trigger) }
+    if (found == null || trigger == null) {
+      DraftOutcome.Question(response.question ?: "Could you say a bit more about what it should do, and when?")
+    } else {
+      DraftOutcome.Proposed(
+        AutomationDraft(
+          name = found.name,
+          agentId = found.agentId,
+          task = found.task,
+          trigger = trigger,
+          days = found.scheduleDays.filter { it in 0..6 }.toSet(),
+          time = found.scheduleTime,
+        ),
+        found.explanation,
+      )
+    }
+  }
 
   private fun saved(response: AutomationResponse) =
     SavedAutomation(

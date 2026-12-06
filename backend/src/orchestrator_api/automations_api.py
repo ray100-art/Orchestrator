@@ -11,8 +11,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from orchestrator_api.agent_runs import MAX_TASK_CHARACTERS
-from orchestrator_api.agents_api import RunResponse, _error, _limit, _run_response
+from orchestrator_api.agents_api import RunResponse, _error, _limit, _model, _run_response
 from orchestrator_api.auth import CurrentSession, Database
+from orchestrator_api.automation_drafts import MAX_REQUEST_CHARACTERS, NoKey, draft_automation
 from orchestrator_api.automations import (
     hash_secret,
     new_webhook_secret,
@@ -21,7 +22,8 @@ from orchestrator_api.automations import (
     valid_timezone,
     webhook_task,
 )
-from orchestrator_api.models import Agent, Automation, AutomationTrigger, Run
+from orchestrator_api.models import Agent, Automation, AutomationTrigger, Provider, Run
+from orchestrator_api.provider_streams import ProviderError
 from orchestrator_api.rate_limit import enforce
 
 automations_router = APIRouter(prefix="/v1/automations")
@@ -40,6 +42,7 @@ class AutomationErrorCode(StrEnum):
     TOO_MANY_AUTOMATIONS = "too_many_automations"
     AUTOMATION_OFF = "automation_off"
     TOO_LARGE = "too_large"
+    KEY_MISSING = "key_missing"
 
 
 Limited = [Depends(_limit)]
@@ -261,6 +264,74 @@ async def create_automation(
     db.add(automation)
     await db.commit()
     return _response(automation, agent.name, secret)
+
+
+class DraftRequest(BaseModel):
+    description: str
+    provider: Provider
+    model: str
+
+    _description = field_validator("description")(
+        lambda v: _clean_text(v, "Description", MAX_REQUEST_CHARACTERS)
+    )
+    _model = field_validator("model")(_model)
+
+
+class DraftBody(BaseModel):
+    name: str
+    task: str
+    agent_id: uuid.UUID | None
+    trigger: AutomationTrigger
+    schedule_days: list[int]
+    schedule_time: str
+    explanation: str
+
+
+class DraftResponse(BaseModel):
+    # A draft to review, or the model's question when it couldn't make one.
+    draft: DraftBody | None
+    question: str | None
+
+
+@automations_router.post("/draft", dependencies=Limited)
+async def draft(
+    request: Request, body: DraftRequest, session: CurrentSession, db: Database
+) -> DraftResponse:
+    """Drafts an automation from a description, with the person's key. Nothing is saved."""
+    state = request.app.state
+    try:
+        result = await draft_automation(
+            db,
+            state.vault,
+            state.model_caller,
+            session.user_id,
+            body.provider,
+            body.model,
+            body.description,
+        )
+    except NoKey as error:
+        raise _error(
+            status.HTTP_409_CONFLICT, AutomationErrorCode.KEY_MISSING, "Add a key for this provider"
+        ) from error
+    except ProviderError as error:
+        raise _error(
+            status.HTTP_502_BAD_GATEWAY, error.code.value, "The provider couldn't draft it"
+        ) from error
+    found = result.draft
+    return DraftResponse(
+        draft=None
+        if found is None
+        else DraftBody(
+            name=found.name,
+            task=found.task,
+            agent_id=found.agent_id,
+            trigger=found.trigger,
+            schedule_days=found.schedule_days,
+            schedule_time=found.schedule_time,
+            explanation=found.explanation,
+        ),
+        question=result.question,
+    )
 
 
 @automations_router.get("/{automation_id}")

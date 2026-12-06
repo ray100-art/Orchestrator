@@ -46,6 +46,21 @@ internal data class AutomationBody(
 
 @Serializable internal data class EnabledBody(val enabled: Boolean)
 
+@Serializable internal data class DraftRequestBody(val description: String, val provider: String, val model: String)
+
+@Serializable
+internal data class DraftBody(
+  val name: String,
+  val task: String,
+  @SerialName("agent_id") val agentId: String? = null,
+  val trigger: String,
+  @SerialName("schedule_days") val scheduleDays: List<Int> = emptyList(),
+  @SerialName("schedule_time") val scheduleTime: String = "08:00",
+  val explanation: String = "",
+)
+
+@Serializable internal data class DraftResponseBody(val draft: DraftBody? = null, val question: String? = null)
+
 internal interface AutomationApi {
   @GET("v1/automations") suspend fun automations(): List<AutomationResponse>
 
@@ -62,4 +77,6 @@ internal interface AutomationApi {
   @POST("v1/automations/{id}/webhook") suspend fun newWebhook(@Path("id") id: String): AutomationResponse
 
   @DELETE("v1/automations/{id}") suspend fun delete(@Path("id") id: String)
+
+  @POST("v1/automations/draft") suspend fun draft(@Body body: DraftRequestBody): DraftResponseBody
 }

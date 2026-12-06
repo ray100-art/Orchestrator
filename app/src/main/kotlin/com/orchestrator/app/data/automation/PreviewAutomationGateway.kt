@@ -5,6 +5,7 @@ import com.orchestrator.app.data.agent.AgentRun
 import com.orchestrator.app.data.agent.PreviewAgentGateway
 import com.orchestrator.app.data.chat.ChatFailure
 import com.orchestrator.app.data.chat.ChatResult
+import com.orchestrator.app.data.mock.Provider
 import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -65,6 +66,35 @@ class PreviewAutomationGateway(private val agents: PreviewAgentGateway) : Automa
   override suspend fun newWebhook(id: String) = ok { SavedAutomation(automations.first { it.id == id }, sampleAddress()) }
 
   override suspend fun delete(id: String) = ok { automations = automations.filterNot { it.id == id } }
+
+  /** A rough draft from a few words in the description, standing in for the model. */
+  override suspend fun draft(description: String, provider: Provider, model: String): ChatResult<DraftOutcome> {
+    val words = description.lowercase()
+    if (words.trim().split(Regex("\\s+")).size < 3) {
+      return ChatResult.Ok(DraftOutcome.Question("What should it do, and when should it run?"))
+    }
+    val webhook = listOf("when ", "whenever", "webhook").any { it in words }
+    val days =
+      when {
+        "weekend" in words -> setOf(5, 6)
+        "every day" in words || "daily" in words -> (0..6).toSet()
+        else -> AutomationDraft.WEEKDAYS
+      }
+    val time = if ("evening" in words || "night" in words) "19:00" else "07:00"
+    val draft =
+      AutomationDraft(
+        name = description.trim().split(Regex("\\s+")).take(4).joinToString(" ").take(60),
+        agentId = "agent-research",
+        task = description.trim(),
+        trigger = if (webhook) AutomationTrigger.WEBHOOK else AutomationTrigger.SCHEDULE,
+        days = if (webhook) emptySet() else days,
+        time = time,
+      )
+    val explanation =
+      if (webhook) "Research assistant does this each time its webhook is called. (Sample draft.)"
+      else "Research assistant does this ${scheduleText(days, time).replaceFirstChar { it.lowercase() }}. (Sample draft.)"
+    return ChatResult.Ok(DraftOutcome.Proposed(draft, explanation))
+  }
 
   private suspend fun <T> ok(block: suspend () -> T): ChatResult<T> = lock.withLock { ChatResult.Ok(block()) }
 

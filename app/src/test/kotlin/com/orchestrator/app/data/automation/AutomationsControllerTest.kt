@@ -2,6 +2,7 @@ package com.orchestrator.app.data.automation
 
 import com.orchestrator.app.data.agent.PreviewAgentGateway
 import com.orchestrator.app.data.agent.RunStatus
+import com.orchestrator.app.data.mock.Provider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -81,6 +82,27 @@ class AutomationsControllerTest {
     advanceUntilIdle()
     assertTrue(deleted)
     assertNull(automations.state.value.automation("automation-news"))
+  }
+
+  @Test
+  fun aDescriptionBecomesADraftOrAQuestion() = runTest {
+    val automations = controller()
+    automations.draft("hi", Provider.CLAUDE, "sample")
+    advanceUntilIdle()
+    assertTrue(automations.state.value.proposal is DraftOutcome.Question)
+
+    automations.draft("Every weekend, summarise the week's solar news", Provider.CLAUDE, "sample")
+    advanceUntilIdle()
+    val proposed = automations.state.value.proposal as DraftOutcome.Proposed
+    assertEquals(setOf(5, 6), proposed.draft.days)
+    assertEquals(AutomationTrigger.SCHEDULE, proposed.draft.trigger)
+    assertFalse(automations.state.value.drafting)
+    automations.takeDraft()
+    assertNull(automations.state.value.proposal)
+    // Nothing was saved.
+    automations.refresh()
+    advanceUntilIdle()
+    assertEquals(2, automations.state.value.automations.size)
   }
 
   @Test

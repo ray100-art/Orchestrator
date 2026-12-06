@@ -358,3 +358,26 @@ Done on 2026-12-06, before any phase 6 code. Read in n8n `packages/core/src/exec
 | A new run is skipped while the last one is still working or waiting, and the reason is shown | Same idea as LangGraph's reject strategy. Stops a slow run piling up copies |
 | Webhook: a secret address, stored only as a hash and shown once, with a size limit and a rate limit | The address is the password. The body is untrusted, so it is added to the task as information, not instructions |
 | No code steps or direct integrations yet | Code needs a sandbox (capability analysis). MCP servers already give agents integrations |
+
+## Phase 7: create by conversation
+
+Done on 2026-12-06. Read in n8n `packages/@n8n/instance-ai/src/workflow-loop` and `workflow-builder`, at `n8n@2.46.5`.
+
+### n8n AI builder
+
+**Observed:**
+- The builder makes workflows as unpublished drafts. `guidance.ts` tells the model "Do NOT offer to publish it" until the draft is verified.
+- Only a verified draft earns the question of whether to publish. `render-claim.ts` keeps what the model says and what the publish approval shows stating the same facts.
+- A failed build is tracked (`build-failure-tracker.ts`), and the loop goes round with remediation guidance.
+
+**Inferred:** the builder never turns anything on by itself. The person approves the result after seeing it, which suits a phone, where a canvas editor is poor.
+
+### Decisions for Orchestrator
+
+| Decision | Reason |
+|---|---|
+| A description becomes a draft that fills the normal edit form. Nothing is saved until the person saves | Same rule as n8n: a person reviews and approves before anything runs |
+| The model answers through one `propose_automation` tool with a fixed schema | Gives a structured answer on all three providers through the tool calling built in phase 4 |
+| Every field is checked again on the server: agent IDs must be the person's own, days and times are cleaned, and names are cut to length | A model can return anything |
+| When the description isn't enough, the model asks one question, which is shown to the person | A short back-and-forth, without building a chat thread for it |
+| Drafting uses the person's own key and counts its tokens in usage | Same cost model as chat |
