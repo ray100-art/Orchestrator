@@ -1,5 +1,7 @@
 package com.orchestrator.app.data.account
 
+import com.orchestrator.app.data.chat.ChatApi
+import com.orchestrator.app.data.chat.ReplyStreamer
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.Authenticator
@@ -77,8 +79,15 @@ private class RefreshingAuthenticator(
   }
 }
 
-/** There is deliberately no logging interceptor: these requests carry API keys and tokens. */
-internal fun createApi(baseUrl: String, tokens: TokenStore): OrchestratorApi {
+/** The API clients, sharing one connection pool and one token refresh. */
+internal class ApiClients(
+  val account: OrchestratorApi,
+  val chat: ChatApi,
+  val streamer: ReplyStreamer,
+)
+
+/** There is deliberately no logging interceptor: these requests carry API keys, tokens and chats. */
+internal fun createClients(baseUrl: String, tokens: TokenStore): ApiClients {
   val root = baseUrl.toHttpUrl()
   val base =
     OkHttpClient.Builder()
@@ -92,10 +101,22 @@ internal fun createApi(baseUrl: String, tokens: TokenStore): OrchestratorApi {
       .addInterceptor(BearerInterceptor(tokens))
       .authenticator(RefreshingAuthenticator(tokens, base, root.resolve("v1/auth/refresh")!!))
       .build()
-  return Retrofit.Builder()
-    .baseUrl(root)
-    .client(client)
-    .addConverterFactory(ApiJson.asConverterFactory(JSON_TYPE))
-    .build()
-    .create(OrchestratorApi::class.java)
+  // A model can think for a while before its first words. The server gives up on a silent
+  // provider itself, so this only catches a connection that died without closing.
+  val streaming = client.newBuilder().readTimeout(STREAM_IDLE_SECONDS, TimeUnit.SECONDS).build()
+  val retrofit =
+    Retrofit.Builder()
+      .baseUrl(root)
+      .client(client)
+      .addConverterFactory(ApiJson.asConverterFactory(JSON_TYPE))
+      .build()
+  return ApiClients(
+    account = retrofit.create(OrchestratorApi::class.java),
+    chat = retrofit.create(ChatApi::class.java),
+    streamer = ReplyStreamer(streaming, root),
+  )
 }
+
+private const val STREAM_IDLE_SECONDS = 150L
+
+internal fun createApi(baseUrl: String, tokens: TokenStore): OrchestratorApi = createClients(baseUrl, tokens).account

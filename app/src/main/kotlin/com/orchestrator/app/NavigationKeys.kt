@@ -20,6 +20,9 @@ import kotlinx.serialization.Serializable
 // Chats
 @Serializable data class ChatDetail(val chatId: String) : NavKey
 
+/** A chat that isn't saved until its first message is sent. */
+@Serializable data object NewChat : NavKey
+
 @Serializable data class Compare(val prompt: String = "") : NavKey
 
 // Agents
@@ -36,6 +39,8 @@ import kotlinx.serialization.Serializable
 
 // Library
 @Serializable data object ImportChats : NavKey
+
+@Serializable data class ImportedChat(val chatId: String) : NavKey
 
 // Settings
 @Serializable data object ApiKeys : NavKey

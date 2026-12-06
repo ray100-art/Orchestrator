@@ -5,13 +5,22 @@ Each chat is a tree of messages. Regenerating a reply or editing a message adds 
 to the signed-in person's chats. Message text and replies are never logged.
 
 A reply streams as server-sent events: ``start`` with the saved messages, ``text`` for each piece,
-then ``done`` or ``error`` with the saved reply. Closing the connection stops the reply, and the
-text so far is saved, marked as stopped. Every event carries the reply's ID, so an app that loses
-the connection can fetch the saved result.
+then ``done`` or ``error`` with the saved reply. Every event carries the reply's ID and a number,
+``seq``, counting from 1.
+
+A reply is written in its own task, so it carries on when the app disconnects, which on a phone
+happens whenever the person switches apps or networks. The app follows it again from the last
+number it received, and stops it with a separate request. Stopping keeps the text so far, saved
+as stopped.
+
+The app can give a new message its own ID. Sending the same ID and text again, after a dropped
+connection for example, replays the saved result instead of adding the message twice.
 """
 
+import asyncio
 import base64
 import binascii
+import contextlib
 import json
 import logging
 import time
@@ -76,6 +85,8 @@ class ChatErrorCode(StrEnum):
 
     CHAT_NOT_FOUND = "chat_not_found"
     MESSAGE_NOT_FOUND = "message_not_found"
+    # The app's message ID belongs to a different message.
+    MESSAGE_ID_IN_USE = "message_id_in_use"
     KEY_MISSING = "key_missing"
     REPLY_IN_PROGRESS = "reply_in_progress"
     TOO_MANY_REPLIES = "too_many_replies"
@@ -164,6 +175,8 @@ class UpdateChatRequest(BaseModel):
 
 class SendMessageRequest(BaseModel):
     text: str = Field(max_length=MAX_MESSAGE_CHARACTERS)
+    # Made by the app, so sending again after a dropped connection doesn't add a second copy.
+    message_id: uuid.UUID | None = None
 
     @field_validator("text")
     @classmethod
@@ -203,6 +216,8 @@ class MessageResponse(BaseModel):
     # This message's position among the versions at its place in the chat, counting from 1.
     version: int
     version_count: int
+    # Every version at this place, oldest first, so the app can switch to the one before or after.
+    sibling_ids: list[uuid.UUID]
 
 
 def _chat_response(chat: Chat) -> ChatResponse:
@@ -216,7 +231,7 @@ def _chat_response(chat: Chat) -> ChatResponse:
     )
 
 
-def _message_response(message: Message, version: int, version_count: int) -> MessageResponse:
+def _message_response(message: Message, siblings: Sequence[Message]) -> MessageResponse:
     return MessageResponse(
         id=message.id,
         parent_id=message.parent_id,
@@ -229,8 +244,9 @@ def _message_response(message: Message, version: int, version_count: int) -> Mes
         input_tokens=message.input_tokens,
         output_tokens=message.output_tokens,
         created_at=message.created_at,
-        version=version,
-        version_count=version_count,
+        version=siblings.index(message) + 1,
+        version_count=len(siblings),
+        sibling_ids=[sibling.id for sibling in siblings],
     )
 
 
@@ -262,7 +278,7 @@ class _Tree:
 
     def response(self, message: Message) -> MessageResponse:
         siblings = self.children[message.parent_id]
-        return _message_response(message, siblings.index(message) + 1, len(siblings))
+        return _message_response(message, siblings)
 
 
 async def _load_tree(db: AsyncSession, chat_id: uuid.UUID) -> _Tree:
@@ -493,6 +509,8 @@ class _Plan:
     text: str | None = None
     # The message being regenerated or edited.
     target_id: uuid.UUID | None = None
+    # The app's ID for the new message, if it gave one.
+    message_id: uuid.UUID | None = None
 
 
 def limit_sending(request: Request, session: CurrentSession) -> None:
@@ -533,8 +551,35 @@ async def _check_can_reply(db: AsyncSession, plan: _Plan) -> tuple[Chat, Message
     return chat, target
 
 
+def _message_id_in_use() -> HTTPException:
+    return _error(
+        status.HTTP_409_CONFLICT,
+        ChatErrorCode.MESSAGE_ID_IN_USE,
+        "This message ID belongs to a different message",
+    )
+
+
+async def _already_sent(db: AsyncSession, plan: _Plan) -> Message | None:
+    """The message this one repeats, if the app sent it before. Call after checking the chat."""
+    if plan.message_id is None:
+        return None
+    existing = await db.scalar(select(Message).where(Message.id == plan.message_id))
+    if existing is None:
+        return None
+    if (
+        existing.chat_id != plan.chat_id
+        or existing.role != MessageRole.USER.value
+        or existing.content != plan.text
+    ):
+        raise _message_id_in_use()
+    return existing
+
+
 async def _reply_response(request: Request, plan: _Plan, db: AsyncSession) -> StreamingResponse:
-    await _check_can_reply(db, plan)
+    await _owned_chat(db, plan.user_id, plan.chat_id)
+    # A repeat is answered from what was saved, so nothing that would stop a new reply applies.
+    if await _already_sent(db, plan) is None:
+        await _check_can_reply(db, plan)
     # The stream uses its own database sessions, so this one isn't held open while it runs.
     await db.close()
     return _EventStream(
@@ -552,7 +597,7 @@ async def send_message(
     session: CurrentSession,
     db: Database,
 ) -> StreamingResponse:
-    plan = _Plan(_Kind.SEND, session.user_id, chat_id, text=body.text)
+    plan = _Plan(_Kind.SEND, session.user_id, chat_id, text=body.text, message_id=body.message_id)
     return await _reply_response(request, plan, db)
 
 
@@ -577,7 +622,14 @@ async def edit_message(
     session: CurrentSession,
     db: Database,
 ) -> StreamingResponse:
-    plan = _Plan(_Kind.EDIT, session.user_id, chat_id, text=body.text, target_id=message_id)
+    plan = _Plan(
+        _Kind.EDIT,
+        session.user_id,
+        chat_id,
+        text=body.text,
+        target_id=message_id,
+        message_id=body.message_id,
+    )
     return await _reply_response(request, plan, db)
 
 
@@ -619,19 +671,28 @@ class _Refused(Exception):
         self.code = code
 
 
+class _AlreadySent(Exception):
+    def __init__(self, message_id: uuid.UUID) -> None:
+        self.message_id = message_id
+
+
 async def _start(db: AsyncSession, plan: _Plan) -> _Started:
     """Saves the new messages and marks the reply as streaming, in one transaction."""
+    # Locking the chat first makes a second request for the same chat wait here, then see what
+    # the first one added: its reply in progress, or the message it repeats.
+    chat = await db.scalar(
+        select(Chat).where(Chat.id == plan.chat_id, Chat.user_id == plan.user_id).with_for_update()
+    )
+    if chat is None:
+        raise _Refused(ChatErrorCode.CHAT_NOT_FOUND)
     try:
+        sent = await _already_sent(db, plan)
+        if sent is not None:
+            raise _AlreadySent(sent.id)
         await _check_can_reply(db, plan)
     except HTTPException as error:
         # Something changed since the request was checked, such as a reply starting elsewhere.
         raise _Refused(ChatErrorCode(error.detail["code"])) from None
-    # Locking the chat makes a second reply in the same chat wait here, then see this one.
-    chat = await db.scalar(select(Chat).where(Chat.id == plan.chat_id).with_for_update())
-    if chat is None or await _replying_in_chat(db, chat.id):
-        raise _Refused(
-            ChatErrorCode.CHAT_NOT_FOUND if chat is None else ChatErrorCode.REPLY_IN_PROGRESS
-        )
     tree = await _load_tree(db, chat.id)
     is_first_message = not tree.by_id
 
@@ -644,14 +705,21 @@ async def _start(db: AsyncSession, plan: _Plan) -> _Started:
             if plan.kind is _Kind.SEND
             else tree.by_id[plan.target_id].parent_id
         )
+        given_id = {} if plan.message_id is None else {"id": plan.message_id}
         user_message = Message(
+            **given_id,
             chat_id=chat.id,
             parent_id=user_parent,
             role=MessageRole.USER.value,
             content=plan.text,
         )
         db.add(user_message)
-        await db.flush()
+        try:
+            await db.flush()
+        except IntegrityError:
+            # The same ID was just used in another chat.
+            await db.rollback()
+            raise _Refused(ChatErrorCode.MESSAGE_ID_IN_USE) from None
         parent_id = user_message.id
 
     reply = Message(
@@ -757,6 +825,130 @@ async def _save(
     )
 
 
+class _Running:
+    """A reply being written. Its events are kept, numbered from 1, for anyone following it."""
+
+    def __init__(self, user_id: uuid.UUID, chat_id: uuid.UUID, reply_id: uuid.UUID) -> None:
+        self.user_id = user_id
+        self.chat_id = chat_id
+        self.reply_id = reply_id
+        self.events: list[str] = []
+        self.finished = False
+        self.task: asyncio.Task[None] | None = None
+        self._changed = asyncio.Event()
+
+    def add(self, name: str, data: dict[str, Any]) -> None:
+        self.events.append(_event(name, data | {"seq": len(self.events) + 1}))
+        self._wake()
+
+    def finish(self) -> None:
+        self.finished = True
+        self._wake()
+
+    def _wake(self) -> None:
+        self._changed.set()
+        self._changed = asyncio.Event()
+
+    async def follow(self, after: int = 0) -> AsyncIterator[str]:
+        """The events after number ``after``, then each new one until the reply ends."""
+        sent = max(after, 0)
+        while True:
+            while sent < len(self.events):
+                yield self.events[sent]
+                sent += 1
+            if self.finished:
+                return
+            # Nothing can be added between the check above and here, since nothing awaits.
+            await self._changed.wait()
+
+
+class ReplyRunner:
+    """Replies being written on this server.
+
+    A reply runs in its own task, so it keeps going when the app disconnects, such as when the
+    person switches apps. The app stops it with a request instead, and can follow it again from
+    the last event it received. Entries are removed as soon as the reply is saved; after that the
+    saved message is the record.
+
+    This lives in memory, so it assumes one server process, like the rate limits.
+    """
+
+    def __init__(self) -> None:
+        self._running: dict[uuid.UUID, _Running] = {}
+
+    def get(self, user_id: uuid.UUID, reply_id: uuid.UUID) -> _Running | None:
+        running = self._running.get(reply_id)
+        return running if running is not None and running.user_id == user_id else None
+
+    def start(self, running: _Running, work: Any) -> None:
+        self._running[running.reply_id] = running
+
+        async def run() -> None:
+            try:
+                await work
+            finally:
+                running.finish()
+                self._running.pop(running.reply_id, None)
+
+        running.task = asyncio.create_task(run())
+
+    async def stop(self, running: _Running, timeout: float = 10) -> None:
+        """Stops a reply and waits until it's saved."""
+        if running.task is not None:
+            running.task.cancel()
+            await asyncio.wait({running.task}, timeout=timeout)
+
+    async def stop_all(self) -> None:
+        """For shutting down: every reply is saved as stopped."""
+        for running in list(self._running.values()):
+            await self.stop(running)
+
+
+async def _replay(state: Any, plan: _Plan, message_id: uuid.UUID) -> AsyncIterator[str]:
+    """The events for a message sent before. Nothing more reaches the provider."""
+    async with state.session_factory() as db:
+        await _mark_interrupted(db, plan.chat_id)
+        await db.commit()
+        tree = await _load_tree(db, plan.chat_id)
+    user_message = tree.by_id.get(message_id)
+    replies = tree.children.get(message_id, [])
+    if user_message is None or not replies:
+        # Deleted meanwhile, along with its chat.
+        yield _event("error", {"reply_id": None, "code": ChatErrorCode.CHAT_NOT_FOUND.value})
+        return
+    # The reply made with the message, not a later regenerated one.
+    first = replies[0]
+    running = state.reply_runner.get(plan.user_id, first.id)
+    if running is not None:
+        # Still being written: follow it from the start, as if this were the first request.
+        async for event in running.follow():
+            yield event
+        return
+    reply = tree.response(first)
+    reply_id = str(reply.id)
+    yield _event(
+        "start",
+        {
+            "reply_id": reply_id,
+            "reply": reply.model_dump(mode="json"),
+            "user_message": tree.response(user_message).model_dump(mode="json"),
+        },
+    )
+    async for event in _saved_ending(reply):
+        yield event
+
+
+async def _saved_ending(reply: MessageResponse) -> AsyncIterator[str]:
+    """The last event for a reply that isn't running here."""
+    reply_id = str(reply.id)
+    if reply.status == MessageStatus.STREAMING:
+        # Written by a server process that has since stopped, or by another one.
+        yield _event("error", {"reply_id": reply_id, "code": ChatErrorCode.REPLY_IN_PROGRESS.value})
+        return
+    name = "error" if reply.status == MessageStatus.FAILED else "done"
+    yield _event(name, {"reply_id": reply_id, "reply": reply.model_dump(mode="json")})
+
+
 async def _reply_events(state: Any, plan: _Plan) -> AsyncIterator[str]:
     try:
         async with state.session_factory() as db:
@@ -764,57 +956,133 @@ async def _reply_events(state: Any, plan: _Plan) -> AsyncIterator[str]:
     except _Refused as refused:
         yield _event("error", {"reply_id": None, "code": refused.code.value})
         return
+    except _AlreadySent as sent:
+        async for event in _replay(state, plan, sent.message_id):
+            yield event
+        return
 
-    reply_id = str(started.reply.id)
-    pieces: list[str] = []
-    saved = False
-    stream = None
-    try:
-        start: dict[str, Any] = {
-            "reply_id": reply_id,
+    running = _Running(plan.user_id, plan.chat_id, started.reply.id)
+    running.add(
+        "start",
+        {
+            "reply_id": str(started.reply.id),
             "reply": started.reply_response.model_dump(mode="json"),
             "user_message": None
             if started.user_response is None
             else started.user_response.model_dump(mode="json"),
-        }
-        yield _event("start", start)
+        },
+    )
+    state.reply_runner.start(running, _write_reply(state, plan, started, running))
+    # Closing this connection only stops following. The reply goes on and is saved.
+    async for event in running.follow():
+        yield event
 
-        try:
-            api_key = state.vault.decrypt(
-                started.stored_key, SecretContext(str(plan.user_id), started.provider.value)
-            )
-            stream = state.chat_streamer(started.provider, api_key, started.request)
-            del api_key
-            deadline = time.monotonic() + MAX_REPLY_SECONDS
-            outcome = _Outcome(MessageStatus.FAILED, ChatErrorCode.SERVER_ERROR.value)
-            async for event in stream:
-                if isinstance(event, TextPiece):
-                    pieces.append(event.text)
-                    yield _event("text", {"reply_id": reply_id, "text": event.text})
-                    if time.monotonic() > deadline:
-                        outcome = _Outcome(MessageStatus.STOPPED, ChatErrorCode.TIME_LIMIT.value)
-                        break
-                elif isinstance(event, ReplyEnd):
-                    outcome = _outcome_of(event)
+
+async def _write_reply(state: Any, plan: _Plan, started: _Started, running: _Running) -> None:
+    """Streams the reply from the provider into ``running``, then saves it. Runs in its own task."""
+    reply_id = str(started.reply.id)
+    pieces: list[str] = []
+    stream = None
+    outcome = _Outcome(MessageStatus.FAILED, ChatErrorCode.SERVER_ERROR.value)
+    try:
+        api_key = state.vault.decrypt(
+            started.stored_key, SecretContext(str(plan.user_id), started.provider.value)
+        )
+        stream = state.chat_streamer(started.provider, api_key, started.request)
+        del api_key
+        deadline = time.monotonic() + MAX_REPLY_SECONDS
+        async for event in stream:
+            if isinstance(event, TextPiece):
+                pieces.append(event.text)
+                running.add("text", {"reply_id": reply_id, "text": event.text})
+                if time.monotonic() > deadline:
+                    outcome = _Outcome(MessageStatus.STOPPED, ChatErrorCode.TIME_LIMIT.value)
                     break
-        except ProviderError as error:
-            outcome = _Outcome(MessageStatus.FAILED, error.code.value)
-        except Exception as error:
-            # The type only: the message could contain request details.
-            logger.error("Reply failed: %s", type(error).__name__)
-            outcome = _Outcome(MessageStatus.FAILED, ChatErrorCode.SERVER_ERROR.value)
+            elif isinstance(event, ReplyEnd):
+                outcome = _outcome_of(event)
+                break
+    except asyncio.CancelledError:
+        # Stopped by the person, or the server is shutting down.
+        outcome = _Outcome(MessageStatus.STOPPED)
+    except ProviderError as error:
+        outcome = _Outcome(MessageStatus.FAILED, error.code.value)
+    except Exception as error:
+        # The type only: the message could contain request details.
+        logger.error("Reply failed: %s", type(error).__name__)
+        outcome = _Outcome(MessageStatus.FAILED, ChatErrorCode.SERVER_ERROR.value)
 
-        result = await _save(state, plan, started, "".join(pieces), outcome)
-        saved = True
-        if result is None:
-            yield _event("error", {"reply_id": reply_id, "code": "chat_not_found"})
-            return
-        name = "error" if result.status == MessageStatus.FAILED else "done"
-        yield _event(name, {"reply_id": reply_id, "reply": result.model_dump(mode="json")})
-    finally:
-        # Runs when the app disconnects too, which cancels whatever was waiting.
-        with anyio.CancelScope(shield=True):
-            if stream is not None:
+    # Always saved, so nothing is left "in progress", even if cancelled again meanwhile.
+    with anyio.CancelScope(shield=True):
+        if stream is not None:
+            with contextlib.suppress(Exception):
                 await stream.aclose()
-            if not saved:
-                await _save(state, plan, started, "".join(pieces), _Outcome(MessageStatus.STOPPED))
+        result = await _save(state, plan, started, "".join(pieces), outcome)
+    if result is None:
+        running.add("error", {"reply_id": reply_id, "code": ChatErrorCode.CHAT_NOT_FOUND.value})
+        return
+    name = "error" if result.status == MessageStatus.FAILED else "done"
+    running.add(name, {"reply_id": reply_id, "reply": result.model_dump(mode="json")})
+
+
+# ----- Following and stopping a reply -----
+
+
+async def _owned_reply(db: AsyncSession, chat_id: uuid.UUID, reply_id: uuid.UUID) -> Message:
+    reply = await db.scalar(
+        select(Message).where(
+            Message.id == reply_id,
+            Message.chat_id == chat_id,
+            Message.role == MessageRole.ASSISTANT.value,
+        )
+    )
+    if reply is None:
+        raise _message_not_found()
+    return reply
+
+
+@router.get("/{chat_id}/replies/{reply_id}/events")
+async def follow_reply(
+    request: Request,
+    chat_id: uuid.UUID,
+    reply_id: uuid.UUID,
+    session: CurrentSession,
+    db: Database,
+    after: Annotated[int, Query(ge=0)] = 0,
+) -> StreamingResponse:
+    """Picks up a reply's events after number ``after``, such as after a dropped connection.
+
+    A reply that has already been saved gets just its last event, with the saved message.
+    """
+    chat = await _owned_chat(db, session.user_id, chat_id)
+    running = request.app.state.reply_runner.get(session.user_id, reply_id)
+    if running is not None and running.chat_id == chat.id:
+        await db.close()
+        return _EventStream(running.follow(after), media_type="text/event-stream")
+    await _mark_interrupted(db, chat.id)
+    await db.commit()
+    await _owned_reply(db, chat.id, reply_id)
+    tree = await _load_tree(db, chat.id)
+    reply = tree.response(tree.by_id[reply_id])
+    await db.close()
+    return _EventStream(_saved_ending(reply), media_type="text/event-stream")
+
+
+@router.post("/{chat_id}/replies/{reply_id}/stop")
+async def stop_reply(
+    request: Request,
+    chat_id: uuid.UUID,
+    reply_id: uuid.UUID,
+    session: CurrentSession,
+    db: Database,
+) -> MessageResponse:
+    """Stops a reply, keeping the text so far, and returns it as saved. Stopping twice is fine."""
+    chat = await _owned_chat(db, session.user_id, chat_id)
+    await _owned_reply(db, chat.id, reply_id)
+    runner: ReplyRunner = request.app.state.reply_runner
+    running = runner.get(session.user_id, reply_id)
+    if running is not None and running.chat_id == chat.id:
+        await runner.stop(running)
+    # Read afresh: the reply was saved by another database session.
+    db.expire_all()
+    tree = await _load_tree(db, chat_id)
+    return tree.response(tree.by_id[reply_id])

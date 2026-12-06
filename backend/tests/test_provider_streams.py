@@ -442,7 +442,36 @@ async def test_google_unknown_finish_reason_is_an_error() -> None:
         (Provider.ANTHROPIC, 402, "", ProviderErrorCode.OUT_OF_CREDIT),
         (Provider.ANTHROPIC, 403, "", ProviderErrorCode.REQUEST_REJECTED),
         (Provider.ANTHROPIC, 404, "", ProviderErrorCode.MODEL_UNAVAILABLE),
-        (Provider.ANTHROPIC, 413, "", ProviderErrorCode.REQUEST_REJECTED),
+        (Provider.ANTHROPIC, 413, "", ProviderErrorCode.CHAT_TOO_LONG),
+        (
+            Provider.ANTHROPIC,
+            400,
+            '{"type": "error", "error": {"type": "invalid_request_error",'
+            ' "message": "prompt is too long: 210000 tokens > 200000 maximum"}}',
+            ProviderErrorCode.CHAT_TOO_LONG,
+        ),
+        (
+            Provider.ANTHROPIC,
+            400,
+            '{"type": "error", "error": {"type": "invalid_request_error", "message": "x"}}',
+            ProviderErrorCode.REQUEST_REJECTED,
+        ),
+        (
+            Provider.OPENAI,
+            400,
+            '{"error": {"type": "invalid_request_error", "code": "context_length_exceeded",'
+            ' "message": "Your input exceeds the context window of this model."}}',
+            ProviderErrorCode.CHAT_TOO_LONG,
+        ),
+        (
+            Provider.GOOGLE,
+            400,
+            '{"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "The input token'
+            ' count (1048577) exceeds the maximum number of tokens allowed (1048576)."}}',
+            ProviderErrorCode.CHAT_TOO_LONG,
+        ),
+        # The phrase only counts on a refused request, not on any other failure.
+        (Provider.GOOGLE, 503, "input token count", ProviderErrorCode.PROVIDER_UNAVAILABLE),
         (Provider.ANTHROPIC, 429, "", ProviderErrorCode.RATE_LIMITED),
         (Provider.ANTHROPIC, 500, "", ProviderErrorCode.PROVIDER_UNAVAILABLE),
         (Provider.ANTHROPIC, 529, "", ProviderErrorCode.PROVIDER_UNAVAILABLE),
@@ -514,6 +543,48 @@ async def test_error_statuses_become_fixed_codes(
             Provider.GOOGLE,
             sse((None, {"error": {"code": 503, "status": "UNAVAILABLE"}})),
             ProviderErrorCode.PROVIDER_UNAVAILABLE,
+        ),
+        (
+            Provider.ANTHROPIC,
+            sse(
+                (
+                    "error",
+                    {
+                        "type": "error",
+                        "error": {"type": "invalid_request_error", "message": "prompt is too long"},
+                    },
+                )
+            ),
+            ProviderErrorCode.CHAT_TOO_LONG,
+        ),
+        (
+            Provider.OPENAI,
+            sse(
+                (
+                    None,
+                    {
+                        "type": "response.failed",
+                        "response": {"error": {"code": "context_length_exceeded"}},
+                    },
+                )
+            ),
+            ProviderErrorCode.CHAT_TOO_LONG,
+        ),
+        (
+            Provider.GOOGLE,
+            sse(
+                (
+                    None,
+                    {
+                        "error": {
+                            "status": "INVALID_ARGUMENT",
+                            "message": "The input token count (9) exceeds the maximum number"
+                            " of tokens allowed (8).",
+                        }
+                    },
+                )
+            ),
+            ProviderErrorCode.CHAT_TOO_LONG,
         ),
     ],
 )

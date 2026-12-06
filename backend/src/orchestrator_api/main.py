@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from orchestrator_api.auth import router as auth_router
+from orchestrator_api.chats import ReplyRunner
 from orchestrator_api.chats import router as chats_router
 from orchestrator_api.config import Settings
 from orchestrator_api.database import create_engine
@@ -63,9 +64,13 @@ def create_app(
     engine = create_engine(settings.database_url.get_secret_value())
     check_database = database_check or _engine_check(engine)
 
+    reply_runner = ReplyRunner()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
+        # Replies still being written are saved as stopped, not left in progress.
+        await reply_runner.stop_all()
         await engine.dispose()
 
     is_production = settings.environment == "production"
@@ -87,6 +92,7 @@ def create_app(
     app.state.key_rate_limiter = RateLimiter(limit=10, window_seconds=60)
     app.state.chat_streamer = chat_streamer or create_chat_streamer()
     app.state.chat_rate_limiter = RateLimiter(limit=20, window_seconds=60)
+    app.state.reply_runner = reply_runner
     app.state.model_lister = model_lister or create_model_lister()
     app.state.model_cache = ModelCache()
     app.state.models_rate_limiter = RateLimiter(limit=30, window_seconds=60)

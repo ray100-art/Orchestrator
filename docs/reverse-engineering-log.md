@@ -21,6 +21,8 @@ n8n is studied for capabilities and design ideas only. Its code must not be copi
 | `n8n` Chat Hub source (phase 2) | tag `n8n@2.46.5`, commit `e78ad8c` | not applicable |
 | LangGraph source (phase 2) | commit `02f2c2e` | not applicable |
 | CrewAI source (phase 2) | commit `758b2c1` | not applicable |
+| LangGraph source (phase 3) | commit `1947e3b` | not applicable |
+| CrewAI source (phase 3) | commit `4a8b2e5` | not applicable |
 
 Packages were downloaded with install scripts disabled and were never executed. REA parsed them as inert text, so nothing below shows runtime behaviour.
 
@@ -203,17 +205,77 @@ Read in `packages/cli/src/modules/chat-hub` and `packages/@n8n/api-types/src/cha
 | Titles | First line, cut to 60 characters, free | n8n pays for a model call | Keep ours. A model-written title could be an option later |
 | Model lists | Cached for 10 minutes, a code per provider, stricter filters | n8n has no cache and one vague message | Keep ours |
 | Why a reply ended | Read per provider, `cut_short` when the length limit was hit | CrewAI does the same | Keep ours |
-| Leaving the app mid-reply | The connection closes, so the reply stops and is saved as stopped | n8n keeps generating and lets the app catch up by sequence number | **Gap** |
-| Sending again after a network drop | The server creates the ID, so a resent message is saved twice | In n8n the browser creates the IDs | **Gap** |
-| Conversation too long for the model | Everything is sent, and the provider's refusal arrives as a general `request_rejected` | n8n trims silently; CrewAI summarises at extra cost | **Gap** |
+| Leaving the app mid-reply | The connection closes, so the reply stops and is saved as stopped | n8n keeps generating and lets the app catch up by sequence number | **Gap**, closed 2026-12-06 |
+| Sending again after a network drop | The server creates the ID, so a resent message is saved twice | In n8n the browser creates the IDs | **Gap**, closed 2026-11-16 |
+| Conversation too long for the model | Everything is sent, and the provider's refusal arrives as a general `request_rejected` | n8n trims silently; CrewAI summarises at extra cost | **Gap**, closed 2026-11-16 |
 | Provider busy (429) | Shown at once as `rate_limited` | CrewAI waits and retries up to 3 times | Leave as is: the person can tap Retry, and nothing is spent in their name without them |
 
 ### Decisions for Orchestrator
 
 | Decision | Reason |
 |---|---|
-| Keep a reply running when the app disconnects, with a separate Stop request and a way to catch up by sequence number (proposed, needs approval) | A phone loses its connection whenever the person switches apps or networks, and today that stops the reply. n8n and LangGraph both number their events for this |
-| Let the app send its own message ID, and treat a repeat of the same ID as the same message (proposed, needs approval) | Mobile networks drop requests after the server has acted, and a retry must not save the message twice |
-| Add a `chat_too_long` code instead of trimming or summarising (proposed, needs approval). Recognise it from each provider's own error code where one exists, and from its text otherwise | The person is told plainly and can start a new chat or pick a larger model. Nothing is dropped without their knowledge, and nothing is spent on summaries |
+| Keep a reply running when the app disconnects, with a separate Stop request and a way to catch up by sequence number (built 2026-12-06: each reply runs in its own task, events carry `seq`, the app follows again with `GET …/replies/{id}/events?after=N` and stops with `POST …/replies/{id}/stop`) | A phone loses its connection whenever the person switches apps or networks, and today that stops the reply. n8n and LangGraph both number their events for this |
+| Let the app send its own message ID, and treat a repeat of the same ID as the same message (built 2026-11-16: the saved result is replayed, and an ID used for a different message is refused with `message_id_in_use`) | Mobile networks drop requests after the server has acted, and a retry must not save the message twice |
+| Add a `chat_too_long` code instead of trimming or summarising (built 2026-11-16). Recognise it from each provider's own error code where one exists, and from its text otherwise, only on a refused request | The person is told plainly and can start a new chat or pick a larger model. Nothing is dropped without their knowledge, and nothing is spent on summaries |
 | No automatic retry when a provider is busy | Keeps cost and waiting under the person's control; the app offers Retry |
 | Phase 4: stream agents in LangGraph `messages` mode, with `tasks` for progress, using the same event numbering | One way of streaming for chats and agents |
+
+## Phase 3: imports and search
+
+Done on 2026-12-06, before any phase 3 code. Sources were read at the commits listed under Targets (n8n at the phase 2 tag), using sparse checkouts of only the folders named below. Nothing was run.
+
+### n8n Chat Hub
+
+Read in `packages/cli/src/modules/chat-hub` and `packages/@n8n/api-types/src/chat-hub.ts`.
+
+**Observed, search:**
+- "Semantic search" exists only for files attached to custom agents. PDFs are embedded and stored per agent in a vector store, then retrieved by the agent as a tool (`retrieve-as-tool`, filtered by `agentId` metadata).
+- It needs an administrator to set up a vector store (pgvector, Qdrant or Pinecone) and an embedding model credential (`ChatHubSemanticSearchSettings`). Without them, adding a file fails with "No vector store credential configured".
+- There is no search over a person's chat history: no title or text filter on the conversation list.
+- When a user is deleted, their embeddings are deleted too, but a failure there is only logged, and the deletion goes ahead.
+
+**Observed, imports:** nothing imports chats from another product.
+
+**Inferred:**
+- Embedding every message would send all of a person's history to an embedding provider and charge it to someone. n8n avoids that for chats by not searching them at all.
+- An embedding store that can fail to delete is a privacy risk on account deletion.
+
+### LangGraph
+
+Read in `libs/checkpoint/langgraph/store` and `libs/checkpoint-postgres/langgraph/store/postgres`.
+
+**Observed:**
+- The store's `search` takes a namespace prefix, a JSON filter and an optional text query. The text query is used only when an embedding index is configured (`index_config`). Without one, search is filtering only.
+- With an index, vectors live in a separate `store_vectors` table (pgvector, HNSW or IVFFlat). The query asks for `limit × vectors per document × 2 + 1` nearest vectors, then removes duplicates per item.
+
+**Inferred:** LangGraph has no keyword search. If Orchestrator later adds meaning-based search, this two-table layout, with duplicates removed per item, is the shape to copy.
+
+### CrewAI
+
+Read in `lib/crewai/src/crewai/memory`, `knowledge` and `rag`.
+
+**Observed:**
+- Recall ranks memories by `semantic × w + recency × w + importance × w`, where recency halves every `recency_half_life_days`.
+- Short queries skip the model. Longer ones are analysed by a model, and when confidence is low, the top results are sent back to the model to "explore deeper".
+- Saving a memory can trigger more model calls to merge it with similar ones (`consolidation_threshold`).
+
+**Inferred:** every recall and save can cost model calls. That suits agents, not a person searching their own history.
+
+### Chat exports
+
+Not in any of the three products. From general knowledge, to be checked against real exports:
+- **ChatGPT:** a zip with `conversations.json`, a list of conversations. Each has a `mapping` of nodes pointing to their parent and children, so edits and regenerations form a tree, and `current_node` marks the version last shown.
+- **Claude:** a zip with `conversations.json`, a list of conversations, each with a flat `chat_messages` list whose `sender` is `human` or `assistant`.
+- **Gemini:** Google Takeout gives "My Activity" records of single prompts and replies, not threaded conversations.
+
+### Decisions for Orchestrator
+
+| Decision | Reason |
+|---|---|
+| Search with PostgreSQL full-text search over titles and message text, with prefix matching and highlighted snippets. No embeddings for now | Free, instant and private: nothing is sent to a provider, and nothing costs the person money. Chat text isn't encrypted per message (phase 2 decision), so the database can index it |
+| Import ChatGPT and Claude exports, keeping ChatGPT's branches as versions | Our message tree already holds versions, so nothing in the export is lost |
+| Leave Gemini imports out until a real Takeout sample is checked | The format is records, not conversations, and differs too much to guess |
+| Read uploads defensively: size limits on the upload and on each file inside the zip, only `conversations.json` is opened, and every message is capped and cleaned | Exports are untrusted files from outside |
+| Importing the same export again skips chats already imported | People re-export to pick up new chats |
+| Imported chats can be continued with the person's own key | "Your whole AI history in one place" includes carrying on an old conversation |
+| Treat imported text as untrusted when it is later sent to a model | It can carry prompt injection (capability analysis) |
