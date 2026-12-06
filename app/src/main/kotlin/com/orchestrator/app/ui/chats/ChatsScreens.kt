@@ -170,7 +170,7 @@ fun ChatsScreen(state: ChatsState, controller: ChatController, approvalsWaiting:
 }
 
 @Composable
-private fun ChatSummaryRow(chat: ChatSummary, onClick: () -> Unit) {
+internal fun ChatSummaryRow(chat: ChatSummary, onClick: () -> Unit) {
   ListItem(
     modifier = Modifier.clickable(onClick = onClick),
     leadingContent = { ProviderBadge(chat.provider) },
@@ -188,7 +188,7 @@ private fun ChatSummaryRow(chat: ChatSummary, onClick: () -> Unit) {
 @Composable
 fun ChatDetailScreen(chatId: String?, state: ChatsState, controller: ChatController, nav: AppNavigator) {
   val scope = rememberCoroutineScope()
-  val summary = chatId?.let { id -> state.list.chats.firstOrNull { it.id == id } }
+  val summary = chatId?.let { state.summary(it) }
   val open = chatId?.let { state.open[it] } ?: OpenChat(loading = false)
   val models = state.models
 

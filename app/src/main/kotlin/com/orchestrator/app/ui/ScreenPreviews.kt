@@ -25,6 +25,8 @@ import com.orchestrator.app.ui.automations.AutomationDetailScreen
 import com.orchestrator.app.ui.automations.AutomationsScreen
 import com.orchestrator.app.ui.automations.NewAutomationScreen
 import com.orchestrator.app.data.chat.ChatController
+import com.orchestrator.app.data.chat.LibraryController
+import com.orchestrator.app.data.chat.LibraryState
 import com.orchestrator.app.data.chat.ChatsState
 import com.orchestrator.app.data.chat.PreviewChatGateway
 import com.orchestrator.app.ui.chats.ChatDetailScreen
@@ -64,6 +66,20 @@ private fun ChatPreviewHost(content: @Composable (ChatsState, ChatController, Ap
   }
   val state by controller.state.collectAsState()
   OrchestratorTheme { content(state, controller, nav) }
+}
+
+/** Gives a preview the Library on chats kept in memory. */
+@Composable
+private fun LibraryPreviewHost(
+  content: @Composable (LibraryState, LibraryController, ChatController, AppNavigator) -> Unit
+) {
+  val scope = rememberCoroutineScope()
+  val nav = remember { AppNavigator(mutableListOf<NavKey>()) }
+  val gateway = remember { PreviewChatGateway { true } }
+  val chats = remember { ChatController({ gateway }, scope) }
+  val library = remember { LibraryController({ gateway }, scope, onSessionEnded = {}) }
+  val state by library.state.collectAsState()
+  OrchestratorTheme { content(state, library, chats, nav) }
 }
 
 private object NoGoogle : GoogleAuth {
@@ -140,11 +156,12 @@ private fun NewAutomationPreview() = PreviewHost { _, store, nav -> NewAutomatio
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun LibraryPreview() = PreviewHost { state, store, nav -> LibraryScreen(state, store, nav) }
+private fun LibraryPreview() = LibraryPreviewHost { state, library, chats, nav -> LibraryScreen(state, library, chats, 1, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun ImportPreview() = PreviewHost { state, store, nav -> ImportScreen(state, store, nav) }
+private fun ImportPreview() =
+  LibraryPreviewHost { state, library, _, nav -> ImportScreen(state, library, offline = false, preview = true, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable

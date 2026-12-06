@@ -84,6 +84,8 @@ internal class ApiClients(
   val account: OrchestratorApi,
   val chat: ChatApi,
   val streamer: ReplyStreamer,
+  /** For uploading exports, which can be large and take the server a while to read. */
+  val uploads: ChatApi,
 )
 
 /** There is deliberately no logging interceptor: these requests carry API keys, tokens and chats. */
@@ -110,12 +112,20 @@ internal fun createClients(baseUrl: String, tokens: TokenStore): ApiClients {
       .client(client)
       .addConverterFactory(ApiJson.asConverterFactory(JSON_TYPE))
       .build()
+  val uploading =
+    client.newBuilder()
+      .writeTimeout(UPLOAD_SECONDS, TimeUnit.SECONDS)
+      .readTimeout(UPLOAD_SECONDS, TimeUnit.SECONDS)
+      .build()
   return ApiClients(
     account = retrofit.create(OrchestratorApi::class.java),
     chat = retrofit.create(ChatApi::class.java),
     streamer = ReplyStreamer(streaming, root),
+    uploads = retrofit.newBuilder().client(uploading).build().create(ChatApi::class.java),
   )
 }
+
+private const val UPLOAD_SECONDS = 300L
 
 private const val STREAM_IDLE_SECONDS = 150L
 

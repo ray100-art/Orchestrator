@@ -8,12 +8,17 @@ import com.orchestrator.app.data.account.apiName
 import com.orchestrator.app.data.account.providerFromApi
 import com.orchestrator.app.data.mock.Provider
 import java.io.IOException
+import java.io.InputStream
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
+import okio.source
 import retrofit2.HttpException
 
 data class ChatPage(val chats: List<ChatSummary>, val nextCursor: String?)
@@ -61,17 +66,85 @@ interface ChatGateway {
   suspend fun stop(chatId: String, replyId: String): ChatResult<ChatMessage>
 }
 
+/** A chosen export file. It can be opened more than once, so a refused upload can be repeated. */
+interface ExportFile {
+  /** The size in bytes, when the phone knows it. */
+  val size: Long?
+
+  fun open(): InputStream
+}
+
+/** Searching every chat, and bringing in chats from other apps' exports. */
+interface LibraryGateway {
+  /** Chats imported from other apps, newest first. */
+  suspend fun importedChats(before: String? = null): ChatResult<ChatPage>
+
+  suspend fun search(query: String): ChatResult<List<SearchHit>>
+
+  suspend fun importExport(source: ExportSource, file: ExportFile): ChatResult<ImportSummary>
+}
+
+/** The largest export the server takes, so a larger one is refused before uploading. */
+const val MAX_EXPORT_BYTES = 100L * 1024 * 1024
+
+private val EXPORT_TYPE = "application/octet-stream".toMediaType()
+
+/** Streams the file as it uploads, so a large export never sits whole in memory. */
+private class ExportBody(private val file: ExportFile) : RequestBody() {
+  override fun contentType() = EXPORT_TYPE
+
+  override fun contentLength() = file.size ?: -1L
+
+  override fun writeTo(sink: BufferedSink) {
+    val stream =
+      try {
+        file.open()
+      } catch (error: SecurityException) {
+        // The app lost permission to read the file.
+        throw IOException("Can't read the export", error)
+      }
+    stream.source().use { sink.writeAll(it) }
+  }
+}
+
 private const val HTTP_UNAUTHORIZED = 401
 private const val HTTP_TOO_MANY = 429
+private const val ORIGIN_HERE = "here"
+private const val ORIGIN_IMPORTED = "imported"
+private const val EXPORT_TOO_LARGE = "export_too_large"
 
 internal class ApiChatGateway(
   private val api: ChatApi,
   private val streamer: ReplyStreamer,
   private val tokens: TokenStore,
-) : ChatGateway {
-  override suspend fun listChats(before: String?): ChatResult<ChatPage> = call {
-    val page = api.listChats(before)
+  /** The same API with longer time limits, for uploading exports. */
+  private val uploads: ChatApi = api,
+) : ChatGateway, LibraryGateway {
+  // Imported chats live in the Library, so the Chats tab lists the ones started here.
+  override suspend fun listChats(before: String?): ChatResult<ChatPage> = page(before, ORIGIN_HERE)
+
+  override suspend fun importedChats(before: String?): ChatResult<ChatPage> = page(before, ORIGIN_IMPORTED)
+
+  private suspend fun page(before: String?, origin: String): ChatResult<ChatPage> = call {
+    val page = api.listChats(before, origin)
     ChatPage(page.chats.mapNotNull { it.toSummary() }, page.nextCursor)
+  }
+
+  override suspend fun search(query: String): ChatResult<List<SearchHit>> = call {
+    api.search(query).hits.mapNotNull { it.toHit() }
+  }
+
+  override suspend fun importExport(source: ExportSource, file: ExportFile): ChatResult<ImportSummary> {
+    val size = file.size
+    if (size != null && size > MAX_EXPORT_BYTES) {
+      return ChatResult.Failed(
+        ChatFailure(FailReason.REJECTED, EXPORT_TOO_LARGE, ChatError.forCode(EXPORT_TOO_LARGE))
+      )
+    }
+    return call {
+      val result = uploads.importExport(source.apiName, ExportBody(file))
+      ImportSummary(result.chatsAdded, result.chatsSkipped, result.messagesAdded)
+    }
   }
 
   override suspend fun createChat(provider: Provider, model: String, title: String?): ChatResult<ChatSummary> =
@@ -157,8 +230,37 @@ internal class ApiChatGateway(
 
 internal fun ChatResponse.toSummary(): ChatSummary? {
   val known = providerFromApi(provider) ?: return null
-  return ChatSummary(id, title, known, model, updatedAt)
+  return ChatSummary(id, title, known, model, updatedAt, ExportSource.fromApi(importedFrom))
 }
+
+internal fun SearchHitResponse.toHit(): SearchHit? {
+  val known = providerFromApi(provider) ?: return null
+  return SearchHit(
+    chatId = chatId,
+    title = title,
+    provider = known,
+    model = model,
+    importedFrom = ExportSource.fromApi(importedFrom),
+    updatedAt = updatedAt,
+    titleHighlights = ranges(titleHighlights, title.length),
+    snippet = snippet?.text,
+    snippetHighlights = snippet?.let { ranges(it.highlights, it.text.length) }.orEmpty(),
+    snippetRole =
+      when (role) {
+        "user" -> Role.USER
+        "assistant" -> Role.ASSISTANT
+        else -> null
+      },
+  )
+}
+
+/** The server's [start, end) pairs as ranges, dropping any that don't fit the text. */
+private fun ranges(pairs: List<List<Int>>, length: Int): List<IntRange> =
+  pairs.mapNotNull { pair ->
+    val start = pair.getOrNull(0) ?: return@mapNotNull null
+    val end = pair.getOrNull(1) ?: return@mapNotNull null
+    if (start in 0 until end && end <= length) start until end else null
+  }
 
 internal fun MessageResponse.toMessage(): ChatMessage =
   ChatMessage(

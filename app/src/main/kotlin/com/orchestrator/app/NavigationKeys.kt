@@ -40,7 +40,6 @@ import kotlinx.serialization.Serializable
 // Library
 @Serializable data object ImportChats : NavKey
 
-@Serializable data class ImportedChat(val chatId: String) : NavKey
 
 // Settings
 @Serializable data object ApiKeys : NavKey

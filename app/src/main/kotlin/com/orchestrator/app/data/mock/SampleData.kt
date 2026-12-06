@@ -13,7 +13,6 @@ internal fun sampleState() =
         ProviderKey(Provider.CLAUDE, "7Qx2", KeyStatus.VALID, "Checked 2 hours ago"),
         ProviderKey(Provider.CHATGPT, "m9Ta", KeyStatus.VALID, "Checked yesterday"),
       ),
-    importJob = null,
     monthlyLimitCents = 2500,
     spentByProviderCents = mapOf(Provider.CLAUDE to 842, Provider.CHATGPT to 513, Provider.GEMINI to 0),
   )
