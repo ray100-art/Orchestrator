@@ -5,8 +5,6 @@ internal fun sampleState() =
   MockState(
     offline = false,
     chats = sampleChats,
-    agents = sampleAgents,
-    runs = sampleRuns,
     automations = sampleAutomations,
     keys =
       listOf(
@@ -96,107 +94,6 @@ private val sampleChats =
         ),
     ),
   )
-
-private val sampleAgents =
-  listOf(
-    Agent(
-      id = "agent-research",
-      name = "Research assistant",
-      purpose = "Finds sources on a topic and writes a short, referenced summary.",
-      provider = Provider.CLAUDE,
-      tools = listOf("Web search", "Save to notes"),
-      monthlyBudgetCents = 500,
-      spentCents = 184,
-    ),
-    Agent(
-      id = "agent-inbox",
-      name = "Inbox helper",
-      purpose = "Sorts new email and drafts replies. Nothing gets sent until you approve it.",
-      provider = Provider.CHATGPT,
-      tools = listOf("Read email", "Draft and send email"),
-      monthlyBudgetCents = 300,
-      spentCents = 96,
-    ),
-    Agent(
-      id = "agent-team",
-      name = "Newsletter team",
-      purpose = "A manager divides each issue between a researcher and a writer, then checks the result.",
-      provider = Provider.CLAUDE,
-      tools = listOf("Web search", "Shared team memory"),
-      monthlyBudgetCents = 800,
-      spentCents = 251,
-      team =
-        listOf(
-          TeamMember("Manager", Provider.CLAUDE),
-          TeamMember("Researcher", Provider.GEMINI),
-          TeamMember("Writer", Provider.CHATGPT),
-        ),
-    ),
-  )
-
-private val sampleRuns =
-  listOf(
-    Run(
-      id = "run-email",
-      agentId = "agent-inbox",
-      title = "Reply to a supplier about Friday's delivery",
-      started = "8 min ago",
-      status = RunStatus.WAITING,
-      costCents = 3,
-      steps =
-        listOf(
-          RunStep("Read the new email", StepKind.TOOL, StepStatus.DONE, "One email from a flour supplier."),
-          RunStep("Draft a reply", StepKind.AI, StepStatus.DONE, "Confirms the delivery on Friday morning."),
-          RunStep(
-            "Send the reply",
-            StepKind.APPROVAL,
-            StepStatus.WAITING_FOR_APPROVAL,
-            approvalDetail =
-              "“Thanks, Friday morning works for us. Please deliver before 8am.” will be sent to the supplier.",
-          ),
-          RunStep("File the email", StepKind.TOOL),
-        ),
-    ),
-    Run(
-      id = "run-sources",
-      agentId = "agent-research",
-      title = "Compare ovens for a small bakery",
-      started = "Yesterday",
-      status = RunStatus.DONE,
-      costCents = 14,
-      steps =
-        listOf(
-          RunStep("Search the web", StepKind.TOOL, StepStatus.DONE, "Found 9 sources."),
-          RunStep("Pick the best sources", StepKind.AI, StepStatus.DONE, "Kept 4 sources."),
-          RunStep("Write the summary", StepKind.AI, StepStatus.DONE, "A one-page comparison of 3 ovens."),
-          RunStep("Save to notes", StepKind.TOOL, StepStatus.DONE, "Saved."),
-        ),
-    ),
-  )
-
-internal fun stepsForNewRun(agent: Agent): List<RunStep> =
-  if (agent.team.isNotEmpty()) {
-    listOf(
-      RunStep("Manager divides up the work", StepKind.AI, output = "Assigned research and writing."),
-      RunStep("Researcher gathers material", StepKind.TOOL, output = "Collected 6 stories."),
-      RunStep("Writer drafts the issue", StepKind.AI, output = "Draft of 400 words."),
-      RunStep(
-        "Publish the issue",
-        StepKind.APPROVAL,
-        approvalDetail = "The draft issue will go out to your sample mailing list.",
-      ),
-    )
-  } else {
-    listOf(
-      RunStep("Gather what's needed", StepKind.TOOL, output = "Found the sample material."),
-      RunStep("Work on the task", StepKind.AI, output = "Finished a sample result."),
-      RunStep(
-        "Save the result",
-        StepKind.APPROVAL,
-        approvalDetail = "The sample result will be saved to your notes.",
-      ),
-    )
-  }
 
 private val sampleAutomations =
   listOf(

@@ -68,10 +68,26 @@ class MockFlowsTest {
 
   @Test
   fun approvingFromTheInboxClearsIt() {
+    rule.waitUntil(WAIT_MS) {
+      rule.onAllNodes(hasContentDescription("Approvals, 1 waiting")).fetchSemanticsNodes().isNotEmpty()
+    }
     rule.onNode(hasContentDescription("Approvals, 1 waiting")).performClick()
     waitForText("Approve")
     rule.onNodeWithText("Approve").performClick()
     waitForText("Nothing needs you right now")
+  }
+
+  @Test
+  fun anAgentAsksBeforeUsingAToolThenAnswers() {
+    openTab("Agents")
+    waitForText("Inbox helper")
+    rule.onNodeWithText("Inbox helper").performClick()
+    waitForText("What should it work on?")
+    rule.onNodeWithText("What should it work on?").performTextInput("Plan my week")
+    rule.onNodeWithText("Start").performClick()
+    waitForText("It wants to use this tool")
+    rule.onNodeWithText("Approve").performClick()
+    waitForText("sample answer")
   }
 
   @Test

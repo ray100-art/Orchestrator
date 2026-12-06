@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 private const val WORD_DELAY_MS = 45L
-private const val STEP_DELAY_MS = 1100L
 private const val KEY_CHECK_DELAY_MS = 900L
 private const val MIN_KEY_LENGTH = 12
 
@@ -22,7 +21,6 @@ class MockStore(private val scope: CoroutineScope) {
   val state: StateFlow<MockState> = _state
 
   private val replyJobs = mutableMapOf<String, Job>()
-  private val runJobs = mutableMapOf<String, Job>()
   private var nextId = 0
 
   private fun newId(prefix: String) = "$prefix-new-${nextId++}"
@@ -32,9 +30,7 @@ class MockStore(private val scope: CoroutineScope) {
   /** Back to first-launch data, for signing out or deleting the account. */
   fun reset() {
     replyJobs.values.forEach { it.cancel() }
-    runJobs.values.forEach { it.cancel() }
     replyJobs.clear()
-    runJobs.clear()
     _state.value = sampleState()
   }
 
@@ -180,117 +176,6 @@ class MockStore(private val scope: CoroutineScope) {
       .mapIndexed { index, provider ->
         CompareAnswer(provider, sampleReply(provider, prompt), 2 + index, 1.4f + index * 0.6f)
       }
-
-  // Agents and runs
-
-  fun startRun(agentId: String, title: String): String? {
-    val agent = _state.value.agent(agentId) ?: return null
-    val run =
-      Run(
-        newId("run"),
-        agentId,
-        title.trim().ifEmpty { "Sample task for ${agent.name}" },
-        "Now",
-        RunStatus.RUNNING,
-        0,
-        stepsForNewRun(agent).map { it.copy(output = null) },
-      )
-    _state.update { it.copy(runs = listOf(run) + it.runs) }
-    advance(run.id, stepsForNewRun(agent))
-    return run.id
-  }
-
-  fun approve(runId: String) {
-    val run = _state.value.run(runId) ?: return
-    if (run.status != RunStatus.WAITING) return
-    updateRun(runId) { current ->
-      current.copy(
-        status = RunStatus.RUNNING,
-        steps =
-          current.steps.map {
-            if (it.status == StepStatus.WAITING_FOR_APPROVAL) {
-              it.copy(status = StepStatus.DONE, output = "Approved by you.")
-            } else {
-              it
-            }
-          },
-      )
-    }
-    advance(runId, _state.value.run(runId)?.steps.orEmpty())
-  }
-
-  fun reject(runId: String) {
-    updateRun(runId) { current ->
-      current.copy(
-        status = RunStatus.STOPPED,
-        steps =
-          current.steps.map {
-            if (it.status == StepStatus.WAITING_FOR_APPROVAL) {
-              it.copy(status = StepStatus.REJECTED, output = "You said no, so this didn't happen.")
-            } else {
-              it
-            }
-          },
-      )
-    }
-  }
-
-  /** Goes back to just before a step, and runs it and everything after it again. */
-  fun rewind(runId: String, stepIndex: Int) {
-    val run = _state.value.run(runId) ?: return
-    if (stepIndex !in run.steps.indices) return
-    runJobs.remove(runId)?.cancel()
-    val rewound =
-      run.steps.mapIndexed { index, step ->
-        if (index >= stepIndex) step.copy(status = StepStatus.PENDING, output = null) else step
-      }
-    updateRun(runId) { it.copy(status = RunStatus.RUNNING, steps = rewound) }
-    advance(runId, run.steps)
-  }
-
-  /** Moves a run forward until it finishes or reaches a step that needs approval. */
-  private fun advance(runId: String, outputsFrom: List<RunStep>) {
-    runJobs[runId]?.cancel()
-    runJobs[runId] =
-      scope.launch {
-        while (true) {
-          delay(STEP_DELAY_MS)
-          val run = _state.value.run(runId) ?: return@launch
-          val index = run.steps.indexOfFirst { it.status != StepStatus.DONE }
-          if (index < 0) {
-            updateRun(runId) { it.copy(status = RunStatus.DONE) }
-            return@launch
-          }
-          val step = run.steps[index]
-          when (step.status) {
-            StepStatus.RUNNING -> {
-              val output = outputsFrom.getOrNull(index)?.output ?: "Done."
-              replaceStep(runId, index) { it.copy(status = StepStatus.DONE, output = output) }
-              updateRun(runId) { it.copy(costCents = it.costCents + 1) }
-            }
-            StepStatus.PENDING ->
-              if (step.kind == StepKind.APPROVAL) {
-                replaceStep(runId, index) { it.copy(status = StepStatus.WAITING_FOR_APPROVAL) }
-                updateRun(runId) { it.copy(status = RunStatus.WAITING) }
-                return@launch
-              } else {
-                replaceStep(runId, index) { it.copy(status = StepStatus.RUNNING) }
-              }
-            StepStatus.WAITING_FOR_APPROVAL,
-            StepStatus.REJECTED,
-            StepStatus.DONE -> return@launch
-          }
-        }
-      }
-  }
-
-  private fun updateRun(runId: String, change: (Run) -> Run) =
-    _state.update { state -> state.copy(runs = state.runs.map { if (it.id == runId) change(it) else it }) }
-
-  private fun replaceStep(runId: String, index: Int, change: (RunStep) -> RunStep) =
-    updateRun(runId) { run ->
-      run.copy(steps = run.steps.mapIndexed { i, step -> if (i == index) change(step) else step })
-    }
 
   // Automations
 

@@ -59,10 +59,10 @@ import com.orchestrator.app.ui.components.StepKindIcon
 import kotlinx.coroutines.delay
 
 @Composable
-fun AutomationsScreen(state: MockState, store: MockStore, nav: AppNavigator) {
+fun AutomationsScreen(state: MockState, store: MockStore, approvalsWaiting: Int, nav: AppNavigator) {
   AppScaffold(
     title = "Automations",
-    actions = { ApprovalsBell(state.pendingApprovals.size) { nav.go(Approvals) } },
+    actions = { ApprovalsBell(approvalsWaiting) { nav.go(Approvals) } },
     floatingActionButton = {
       ExtendedFloatingActionButton(
         onClick = { nav.go(NewAutomation()) },

@@ -1,5 +1,6 @@
 package com.orchestrator.app.data.account
 
+import com.orchestrator.app.data.agent.AgentApi
 import com.orchestrator.app.data.chat.ChatApi
 import com.orchestrator.app.data.chat.ReplyStreamer
 import java.io.IOException
@@ -86,6 +87,7 @@ internal class ApiClients(
   val streamer: ReplyStreamer,
   /** For uploading exports, which can be large and take the server a while to read. */
   val uploads: ChatApi,
+  val agents: AgentApi,
 )
 
 /** There is deliberately no logging interceptor: these requests carry API keys, tokens and chats. */
@@ -122,10 +124,19 @@ internal fun createClients(baseUrl: String, tokens: TokenStore): ApiClients {
     chat = retrofit.create(ChatApi::class.java),
     streamer = ReplyStreamer(streaming, root),
     uploads = retrofit.newBuilder().client(uploading).build().create(ChatApi::class.java),
+    // Adding a tool server waits while the server contacts it and lists its tools.
+    agents =
+      retrofit
+        .newBuilder()
+        .client(client.newBuilder().readTimeout(TOOL_SERVER_SECONDS, TimeUnit.SECONDS).build())
+        .build()
+        .create(AgentApi::class.java),
   )
 }
 
 private const val UPLOAD_SECONDS = 300L
+
+private const val TOOL_SERVER_SECONDS = 90L
 
 private const val STREAM_IDLE_SECONDS = 150L
 

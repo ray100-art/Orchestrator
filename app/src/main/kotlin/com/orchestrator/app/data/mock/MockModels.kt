@@ -37,48 +37,6 @@ enum class StepKind(val label: String) {
   APPROVAL("Your approval"),
 }
 
-enum class StepStatus { PENDING, RUNNING, WAITING_FOR_APPROVAL, DONE, REJECTED }
-
-data class RunStep(
-  val title: String,
-  val kind: StepKind,
-  val status: StepStatus = StepStatus.PENDING,
-  val output: String? = null,
-  /** Shown on the approval card: what will happen if this is approved. */
-  val approvalDetail: String? = null,
-)
-
-enum class RunStatus(val label: String) {
-  RUNNING("Running"),
-  WAITING("Needs your approval"),
-  DONE("Finished"),
-  STOPPED("Stopped"),
-}
-
-data class Run(
-  val id: String,
-  val agentId: String,
-  val title: String,
-  val started: String,
-  val status: RunStatus,
-  val costCents: Int,
-  val steps: List<RunStep>,
-)
-
-data class TeamMember(val role: String, val provider: Provider)
-
-data class Agent(
-  val id: String,
-  val name: String,
-  val purpose: String,
-  val provider: Provider,
-  val tools: List<String>,
-  val monthlyBudgetCents: Int,
-  val spentCents: Int,
-  /** Empty for a single agent. A team has a manager who delegates to these members. */
-  val team: List<TeamMember> = emptyList(),
-)
-
 data class AutomationStep(val title: String, val kind: StepKind)
 
 data class AutomationRun(val whenLabel: String, val result: String, val succeeded: Boolean)
@@ -115,25 +73,17 @@ data class CompareAnswer(val provider: Provider, val text: String, val costCents
 data class MockState(
   val offline: Boolean,
   val chats: List<Chat>,
-  val agents: List<Agent>,
-  val runs: List<Run>,
   val automations: List<Automation>,
   val keys: List<ProviderKey>,
   val monthlyLimitCents: Int,
   val spentByProviderCents: Map<Provider, Int>,
 ) {
-  val pendingApprovals: List<Run> get() = runs.filter { it.status == RunStatus.WAITING }
-
   val totalSpentCents: Int get() = spentByProviderCents.values.sum()
 
   fun usableKey(provider: Provider): ProviderKey? =
     keys.firstOrNull { it.provider == provider && it.status != KeyStatus.INVALID }
 
   fun chat(id: String): Chat? = chats.firstOrNull { it.id == id }
-
-  fun agent(id: String): Agent? = agents.firstOrNull { it.id == id }
-
-  fun run(id: String): Run? = runs.firstOrNull { it.id == id }
 
   fun automation(id: String): Automation? = automations.firstOrNull { it.id == id }
 }
