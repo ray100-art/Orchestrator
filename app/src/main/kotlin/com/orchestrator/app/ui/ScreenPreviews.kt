@@ -29,7 +29,10 @@ import com.orchestrator.app.ui.agents.RunDetailScreen
 import com.orchestrator.app.ui.agents.ToolServersScreen
 import com.orchestrator.app.ui.automations.AutomationDetailScreen
 import com.orchestrator.app.ui.automations.AutomationsScreen
-import com.orchestrator.app.ui.automations.NewAutomationScreen
+import com.orchestrator.app.ui.automations.EditAutomationScreen
+import com.orchestrator.app.data.automation.AutomationsController
+import com.orchestrator.app.data.automation.AutomationsState
+import com.orchestrator.app.data.automation.PreviewAutomationGateway
 import com.orchestrator.app.data.chat.ChatController
 import com.orchestrator.app.data.chat.LibraryController
 import com.orchestrator.app.data.chat.LibraryState
@@ -99,6 +102,24 @@ private fun AgentsPreviewHost(content: @Composable (AgentsState, AgentsControlle
   }
   val state by controller.state.collectAsState()
   OrchestratorTheme { content(state, controller, nav) }
+}
+
+/** Gives a preview the sample automations, with the sample agents for their runs. */
+@Composable
+private fun AutomationsPreviewHost(
+  content: @Composable (AutomationsState, AutomationsController, List<com.orchestrator.app.data.agent.AgentInfo>, AppNavigator) -> Unit
+) {
+  val scope = rememberCoroutineScope()
+  val nav = remember { AppNavigator(mutableListOf<NavKey>()) }
+  val agents = remember { PreviewAgentGateway { true } }
+  val controller = remember {
+    val gateway = PreviewAutomationGateway(agents)
+    AutomationsController({ gateway }, scope, onSessionEnded = {}).apply { refresh() }
+  }
+  val agentsController = remember { AgentsController({ agents }, scope, onSessionEnded = {}).apply { refresh() } }
+  val state by controller.state.collectAsState()
+  val agentsState by agentsController.state.collectAsState()
+  OrchestratorTheme { content(state, controller, agentsState.agents, nav) }
 }
 
 private object NoGoogle : GoogleAuth {
@@ -180,15 +201,20 @@ private fun AddToolServerPreview() =
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun AutomationsPreview() = PreviewHost { state, store, nav -> AutomationsScreen(state, store, 1, nav) }
+private fun AutomationsPreview() =
+  AutomationsPreviewHost { state, controller, _, nav -> AutomationsScreen(state, controller, 1, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun AutomationDetailPreview() = PreviewHost { state, store, nav -> AutomationDetailScreen("auto-orders", state, store, nav) }
+private fun AutomationDetailPreview() =
+  AutomationsPreviewHost { state, controller, _, nav -> AutomationDetailScreen("automation-news", state, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun NewAutomationPreview() = PreviewHost { _, store, nav -> NewAutomationScreen("Every morning, send me a summary", store, nav) }
+private fun NewAutomationPreview() =
+  AutomationsPreviewHost { state, controller, agents, nav ->
+    EditAutomationScreen(null, "Every morning, send me a summary", state, controller, agents, nav)
+  }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable

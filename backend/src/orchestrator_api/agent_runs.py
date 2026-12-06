@@ -140,6 +140,41 @@ async def tokens_this_month(db: AsyncSession, agent_ids: list[uuid.UUID]) -> dic
     return {agent_id: int(total or 0) for agent_id, total in rows.all()}
 
 
+class StartCode:
+    """Why a new run can't start now."""
+
+    TOO_MANY_RUNS = "too_many_runs"
+    KEY_MISSING = "key_missing"
+    BUDGET_REACHED = "budget_reached"
+
+
+async def why_cant_start(db: AsyncSession, user_id: uuid.UUID, agent: Agent) -> str | None:
+    """A ``StartCode`` when the agent can't start a run now, or None when it can."""
+    working = await db.scalar(
+        select(func.count())
+        .select_from(Run)
+        .where(
+            Run.user_id == user_id,
+            Run.status == RunStatus.RUNNING.value,
+            # A team counts once: its members work inside the lead's run.
+            Run.parent_run_id.is_(None),
+        )
+    )
+    if (working or 0) >= MAX_ACTIVE_RUNS_PER_PERSON:
+        return StartCode.TOO_MANY_RUNS
+    has_key = await db.scalar(
+        select(ProviderKey.id).where(
+            ProviderKey.user_id == user_id, ProviderKey.provider == agent.provider
+        )
+    )
+    if has_key is None:
+        return StartCode.KEY_MISSING
+    used = (await tokens_this_month(db, [agent.id])).get(agent.id, 0)
+    if used >= agent.monthly_token_budget:
+        return StartCode.BUDGET_REACHED
+    return None
+
+
 # ----- What a run needs -----
 
 

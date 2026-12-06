@@ -44,6 +44,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable data class NewAutomation(val request: String = "") : NavKey
 
+@Serializable data class EditAutomation(val automationId: String) : NavKey
+
 // Library
 @Serializable data object ImportChats : NavKey
 

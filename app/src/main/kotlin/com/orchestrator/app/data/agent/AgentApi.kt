@@ -101,6 +101,7 @@ internal data class RunResponse(
   @SerialName("updated_at") val updatedAt: String,
   @SerialName("finished_at") val finishedAt: String? = null,
   @SerialName("parent_run_id") val parentRunId: String? = null,
+  @SerialName("automation_id") val automationId: String? = null,
   /** Only in a single run's details. */
   val steps: List<StepResponse> = emptyList(),
 )

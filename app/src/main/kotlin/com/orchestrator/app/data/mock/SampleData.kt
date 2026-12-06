@@ -5,7 +5,6 @@ internal fun sampleState() =
   MockState(
     offline = false,
     chats = sampleChats,
-    automations = sampleAutomations,
     keys =
       listOf(
         ProviderKey(Provider.CLAUDE, "7Qx2", KeyStatus.VALID, "Checked 2 hours ago"),
@@ -92,58 +91,5 @@ private val sampleChats =
             Provider.CLAUDE,
           ),
         ),
-    ),
-  )
-
-private val sampleAutomations =
-  listOf(
-    Automation(
-      id = "auto-brief",
-      name = "Morning news brief",
-      trigger = "Every day at 7:00",
-      enabled = true,
-      lastRun = "Today, 7:00",
-      steps =
-        listOf(
-          AutomationStep("Every day at 7:00", StepKind.TRIGGER),
-          AutomationStep("Search for news on your topics", StepKind.TOOL),
-          AutomationStep("Summarise the top five stories", StepKind.AI),
-          AutomationStep("Send to a chat", StepKind.TOOL),
-        ),
-      history =
-        listOf(
-          AutomationRun("Today, 7:00", "Finished, 2¢", true),
-          AutomationRun("Yesterday, 7:00", "Finished, 2¢", true),
-          AutomationRun("Tuesday, 7:00", "Stopped: provider didn't respond", false),
-        ),
-    ),
-    Automation(
-      id = "auto-orders",
-      name = "New order follow-up",
-      trigger = "When a website order arrives",
-      enabled = true,
-      lastRun = "Yesterday, 16:42",
-      steps =
-        listOf(
-          AutomationStep("When a website order arrives", StepKind.TRIGGER),
-          AutomationStep("If the order is over $50", StepKind.CONDITION),
-          AutomationStep("Draft a thank-you note", StepKind.AI),
-          AutomationStep("Ask you before sending", StepKind.APPROVAL),
-        ),
-      history = listOf(AutomationRun("Yesterday, 16:42", "Finished, 1¢", true)),
-    ),
-    Automation(
-      id = "auto-spend",
-      name = "Weekly spending review",
-      trigger = "Every Sunday at 18:00",
-      enabled = false,
-      lastRun = "Never",
-      steps =
-        listOf(
-          AutomationStep("Every Sunday at 18:00", StepKind.TRIGGER),
-          AutomationStep("Add up this week's AI costs", StepKind.TOOL),
-          AutomationStep("Explain any big changes", StepKind.AI),
-        ),
-      history = emptyList(),
     ),
   )

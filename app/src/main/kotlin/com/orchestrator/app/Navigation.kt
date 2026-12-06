@@ -53,6 +53,9 @@ import com.orchestrator.app.data.account.createClients
 import com.orchestrator.app.data.agent.AgentsController
 import com.orchestrator.app.data.agent.ApiAgentGateway
 import com.orchestrator.app.data.agent.PreviewAgentGateway
+import com.orchestrator.app.data.automation.ApiAutomationGateway
+import com.orchestrator.app.data.automation.AutomationsController
+import com.orchestrator.app.data.automation.PreviewAutomationGateway
 import com.orchestrator.app.data.chat.ApiChatGateway
 import com.orchestrator.app.data.chat.ChatController
 import com.orchestrator.app.data.chat.LibraryController
@@ -67,7 +70,7 @@ import com.orchestrator.app.ui.agents.RunDetailScreen
 import com.orchestrator.app.ui.agents.ToolServersScreen
 import com.orchestrator.app.ui.automations.AutomationDetailScreen
 import com.orchestrator.app.ui.automations.AutomationsScreen
-import com.orchestrator.app.ui.automations.NewAutomationScreen
+import com.orchestrator.app.ui.automations.EditAutomationScreen
 import com.orchestrator.app.ui.chats.ChatDetailScreen
 import com.orchestrator.app.ui.chats.ChatsScreen
 import com.orchestrator.app.ui.chats.CompareScreen
@@ -91,6 +94,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val previewChats = PreviewChatGateway { provider -> store.state.value.usableKey(provider) != null }
   private val apiAgents = ApiAgentGateway(clients.agents, tokens)
   private val previewAgents = PreviewAgentGateway { provider -> store.state.value.usableKey(provider) != null }
+  private val apiAutomations = ApiAutomationGateway(clients.automations, tokens, BuildConfig.API_BASE_URL)
+  private val previewAutomations = PreviewAutomationGateway(previewAgents)
   val account =
     AccountController(
       gateway = ApiAccountGateway(clients.account, tokens),
@@ -116,6 +121,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   val agents =
     AgentsController(
       gateway = { if (account.state.value.preview) previewAgents else apiAgents },
+      scope = viewModelScope,
+      onSessionEnded = account::sessionEnded,
+    )
+
+  val automations =
+    AutomationsController(
+      gateway = { if (account.state.value.preview) previewAutomations else apiAutomations },
       scope = viewModelScope,
       onSessionEnded = account::sessionEnded,
     )
@@ -165,6 +177,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     library.reset()
     agents.reset()
     previewAgents.reset()
+    automations.reset()
+    previewAutomations.reset()
     reportConnection(connectivity.activeNetwork != null)
   }
 
@@ -221,6 +235,7 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
   val chatState by viewModel.chats.state.collectAsStateWithLifecycle()
   val libraryState by viewModel.library.state.collectAsStateWithLifecycle()
   val agentsState by viewModel.agents.state.collectAsStateWithLifecycle()
+  val automationsState by viewModel.automations.state.collectAsStateWithLifecycle()
   val approvalsWaiting = agentsState.approvals.size
   val current = backStack.lastOrNull()
   val showTabs = current in MainTabs
@@ -269,7 +284,7 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
           }
           entry<Chats> { ChatsScreen(chatState, viewModel.chats, approvalsWaiting, nav) }
           entry<Agents> { AgentsScreen(agentsState, viewModel.agents, nav) }
-          entry<Automations> { AutomationsScreen(state, store, approvalsWaiting, nav) }
+          entry<Automations> { AutomationsScreen(automationsState, viewModel.automations, approvalsWaiting, nav) }
           entry<Library> { LibraryScreen(libraryState, viewModel.library, viewModel.chats, approvalsWaiting, nav) }
           entry<Settings> { SettingsScreen(state, store, account, approvalsWaiting, nav) }
           entry<ChatDetail> { ChatDetailScreen(it.chatId, chatState, viewModel.chats, nav) }
@@ -283,8 +298,15 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
           entry<Approvals> { ApprovalsScreen(agentsState, viewModel.agents, nav) }
           entry<ToolServers> { ToolServersScreen(agentsState, viewModel.agents, nav) }
           entry<AddToolServer> { AddToolServerScreen(agentsState, viewModel.agents, nav) }
-          entry<AutomationDetail> { AutomationDetailScreen(it.automationId, state, store, nav) }
-          entry<NewAutomation> { NewAutomationScreen(it.request, store, nav) }
+          entry<AutomationDetail> { AutomationDetailScreen(it.automationId, automationsState, viewModel.automations, nav) }
+          entry<NewAutomation> {
+            LaunchedEffect(Unit) { viewModel.agents.refresh() }
+            EditAutomationScreen(null, it.request, automationsState, viewModel.automations, agentsState.agents, nav)
+          }
+          entry<EditAutomation> {
+            LaunchedEffect(Unit) { viewModel.agents.refresh() }
+            EditAutomationScreen(it.automationId, "", automationsState, viewModel.automations, agentsState.agents, nav)
+          }
           entry<ImportChats> { ImportScreen(libraryState, viewModel.library, state.offline, account.preview, nav) }
           entry<ApiKeys> { ApiKeysScreen(account, controller, nav) }
           entry<AddKey> { AddKeyScreen(it.provider, account.preview, controller, nav) }

@@ -29,28 +29,6 @@ data class Chat(
   val importedFrom: Provider? = null,
 )
 
-enum class StepKind(val label: String) {
-  TRIGGER("Trigger"),
-  AI("AI step"),
-  TOOL("Tool"),
-  CONDITION("Condition"),
-  APPROVAL("Your approval"),
-}
-
-data class AutomationStep(val title: String, val kind: StepKind)
-
-data class AutomationRun(val whenLabel: String, val result: String, val succeeded: Boolean)
-
-data class Automation(
-  val id: String,
-  val name: String,
-  val trigger: String,
-  val enabled: Boolean,
-  val lastRun: String,
-  val steps: List<AutomationStep>,
-  val history: List<AutomationRun>,
-)
-
 /** Saved, valid or not. Holds only what the real API returns: never the full key. */
 enum class KeyStatus(val label: String) {
   VALID("Working"),
@@ -73,7 +51,6 @@ data class CompareAnswer(val provider: Provider, val text: String, val costCents
 data class MockState(
   val offline: Boolean,
   val chats: List<Chat>,
-  val automations: List<Automation>,
   val keys: List<ProviderKey>,
   val monthlyLimitCents: Int,
   val spentByProviderCents: Map<Provider, Int>,
@@ -85,7 +62,6 @@ data class MockState(
 
   fun chat(id: String): Chat? = chats.firstOrNull { it.id == id }
 
-  fun automation(id: String): Automation? = automations.firstOrNull { it.id == id }
 }
 
 fun Int.asDollars(): String = "$%d.%02d".format(this / 100, this % 100)

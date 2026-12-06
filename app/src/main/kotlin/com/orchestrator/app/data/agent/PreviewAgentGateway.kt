@@ -63,6 +63,12 @@ class PreviewAgentGateway(private val hasKey: (Provider) -> Boolean) : AgentGate
 
   override suspend fun agents() = ok { agents }
 
+  /** The runs an automation started, newest first. */
+  internal suspend fun runsOf(automationId: String): List<AgentRun> =
+    lock.withLock { runs.filter { it.automationId == automationId }.map { it.copy(steps = emptyList()) } }
+
+  internal suspend fun agentName(agentId: String): String? = lock.withLock { agents.firstOrNull { it.id == agentId }?.name }
+
   override suspend fun saveAgent(agentId: String?, draft: AgentDraft) = ok {
     val saved =
       AgentInfo(
@@ -86,8 +92,14 @@ class PreviewAgentGateway(private val hasKey: (Provider) -> Boolean) : AgentGate
     runs = runs.filterNot { it.agentId == agentId }
   }
 
-  override suspend fun startRun(agentId: String, task: String): ChatResult<AgentRun> = lock.withLock {
-    val agent = agents.first { it.id == agentId }
+  override suspend fun startRun(agentId: String, task: String): ChatResult<AgentRun> = start(agentId, task, null)
+
+  /** Starts a run for a sample automation. */
+  internal suspend fun start(agentId: String, task: String, automationId: String?): ChatResult<AgentRun> = lock.withLock {
+    val agent = agents.firstOrNull { it.id == agentId } ?: return failed("agent_gone")
+    if (automationId != null && runs.any { it.automationId == automationId && it.status.active }) {
+      return failed("still_running")
+    }
     if (!hasKey(agent.provider)) return failed("key_missing")
     val run =
       AgentRun(
@@ -103,6 +115,7 @@ class PreviewAgentGateway(private val hasKey: (Provider) -> Boolean) : AgentGate
         tokens = 0,
         createdAt = nowIso(),
         steps = emptyList(),
+        automationId = automationId,
       )
     runs = listOf(run) + runs
     ChatResult.Ok(run)

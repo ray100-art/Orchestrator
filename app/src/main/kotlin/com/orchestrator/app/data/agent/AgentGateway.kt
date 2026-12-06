@@ -134,6 +134,7 @@ internal fun RunResponse.toRun() =
     createdAt = createdAt,
     steps = steps.mapNotNull { it.toStep() },
     parentRunId = parentRunId,
+    automationId = automationId,
   )
 
 private fun StepResponse.toStep(): RunStep? {

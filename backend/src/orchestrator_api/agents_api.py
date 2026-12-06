@@ -15,7 +15,9 @@ from orchestrator_api.agent_runs import (
     MAX_TASK_CHARACTERS,
     MAX_TEAM_MEMBERS,
     AgentRunner,
+    StartCode,
     tokens_this_month,
+    why_cant_start,
 )
 from orchestrator_api.agent_tools import (
     ServerAccess,
@@ -30,7 +32,6 @@ from orchestrator_api.models import (
     AgentMember,
     AgentToolServer,
     Provider,
-    ProviderKey,
     Run,
     RunStatus,
     RunStep,
@@ -587,6 +588,8 @@ class RunResponse(BaseModel):
     finished_at: datetime | None
     # Set for a team member's run: the run of the lead that asked it.
     parent_run_id: uuid.UUID | None
+    # Set when an automation started the run.
+    automation_id: uuid.UUID | None
 
 
 class RunDetailResponse(RunResponse):
@@ -628,6 +631,7 @@ def _run_response(run: Run, agent_name: str) -> RunResponse:
         updated_at=run.updated_at,
         finished_at=run.finished_at,
         parent_run_id=run.parent_run_id,
+        automation_id=run.automation_id,
     )
 
 
@@ -666,39 +670,17 @@ async def _detail(db: AsyncSession, run: Run, agent_name: str) -> RunDetailRespo
     )
 
 
+_CANT_START = {
+    StartCode.TOO_MANY_RUNS: f"At most {MAX_ACTIVE_RUNS_PER_PERSON} runs can work at once",
+    StartCode.KEY_MISSING: "Add a key for this provider",
+    StartCode.BUDGET_REACHED: "This agent has used its budget for this month",
+}
+
+
 async def _check_can_work(db: AsyncSession, user_id: uuid.UUID, agent: Agent) -> None:
-    working = await db.scalar(
-        select(func.count())
-        .select_from(Run)
-        .where(
-            Run.user_id == user_id,
-            Run.status == RunStatus.RUNNING.value,
-            # A team counts once: its members work inside the lead's run.
-            Run.parent_run_id.is_(None),
-        )
-    )
-    if (working or 0) >= MAX_ACTIVE_RUNS_PER_PERSON:
-        raise _error(
-            status.HTTP_409_CONFLICT,
-            AgentErrorCode.TOO_MANY_RUNS,
-            f"At most {MAX_ACTIVE_RUNS_PER_PERSON} runs can work at once",
-        )
-    has_key = await db.scalar(
-        select(ProviderKey.id).where(
-            ProviderKey.user_id == user_id, ProviderKey.provider == agent.provider
-        )
-    )
-    if has_key is None:
-        raise _error(
-            status.HTTP_409_CONFLICT, AgentErrorCode.KEY_MISSING, "Add a key for this provider"
-        )
-    used = (await tokens_this_month(db, [agent.id])).get(agent.id, 0)
-    if used >= agent.monthly_token_budget:
-        raise _error(
-            status.HTTP_409_CONFLICT,
-            AgentErrorCode.BUDGET_REACHED,
-            "This agent has used its budget for this month",
-        )
+    code = await why_cant_start(db, user_id, agent)
+    if code is not None:
+        raise _error(status.HTTP_409_CONFLICT, code, _CANT_START[code])
 
 
 @agents_router.post("/{agent_id}/runs", status_code=status.HTTP_201_CREATED, dependencies=Limited)
