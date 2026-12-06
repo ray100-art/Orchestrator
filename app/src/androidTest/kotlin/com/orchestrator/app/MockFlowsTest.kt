@@ -53,12 +53,17 @@ class MockFlowsTest {
 
   @Test
   fun sendingAMessageShowsASampleReply() {
-    rule.onNodeWithText("Launch plan for the bakery").performClick()
+    rule.onNodeWithText("New chat").performClick()
     waitForText("Message")
     rule.onNodeWithText("Message").performTextInput("Any tips?")
     rule.onNodeWithContentDescription("Send").performClick()
-    waitForText("This is a sample answer")
-    waitForText("Regenerate")
+    waitForText("sample reply")
+    rule.waitUntil(WAIT_MS) {
+      rule.onAllNodes(hasContentDescription("Regenerate reply")).fetchSemanticsNodes().isNotEmpty()
+    }
+    // The new chat is saved, titled with its first message.
+    rule.onNodeWithContentDescription("Back").performClick()
+    waitForText("Any tips?")
   }
 
   @Test

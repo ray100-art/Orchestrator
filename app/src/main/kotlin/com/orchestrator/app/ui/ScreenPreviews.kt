@@ -24,6 +24,9 @@ import com.orchestrator.app.ui.agents.RunDetailScreen
 import com.orchestrator.app.ui.automations.AutomationDetailScreen
 import com.orchestrator.app.ui.automations.AutomationsScreen
 import com.orchestrator.app.ui.automations.NewAutomationScreen
+import com.orchestrator.app.data.chat.ChatController
+import com.orchestrator.app.data.chat.ChatsState
+import com.orchestrator.app.data.chat.PreviewChatGateway
 import com.orchestrator.app.ui.chats.ChatDetailScreen
 import com.orchestrator.app.ui.chats.ChatsScreen
 import com.orchestrator.app.ui.chats.CompareScreen
@@ -45,6 +48,22 @@ private fun PreviewHost(content: @Composable (MockState, MockStore, AppNavigator
   val nav = remember { AppNavigator(mutableListOf<NavKey>()) }
   val state by store.state.collectAsState()
   OrchestratorTheme { content(state, store, nav) }
+}
+
+/** Gives a preview chats on sample data, with keys for every provider. */
+@Composable
+private fun ChatPreviewHost(content: @Composable (ChatsState, ChatController, AppNavigator) -> Unit) {
+  val scope = rememberCoroutineScope()
+  val nav = remember { AppNavigator(mutableListOf<NavKey>()) }
+  val controller = remember {
+    val gateway = PreviewChatGateway { true }
+    ChatController({ gateway }, scope).apply {
+      loadModels()
+      loadChats()
+    }
+  }
+  val state by controller.state.collectAsState()
+  OrchestratorTheme { content(state, controller, nav) }
 }
 
 private object NoGoogle : GoogleAuth {
@@ -80,15 +99,16 @@ private fun SignInPreview() = OrchestratorTheme {
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun ChatsPreview() = PreviewHost { state, store, nav -> ChatsScreen(state, store, nav) }
+private fun ChatsPreview() = ChatPreviewHost { state, controller, nav -> ChatsScreen(state, controller, 1, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun ChatDetailPreview() = PreviewHost { state, store, nav -> ChatDetailScreen("chat-launch", state, store, nav) }
+private fun ChatDetailPreview() = ChatPreviewHost { state, controller, nav -> ChatDetailScreen(null, state, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
-private fun ComparePreview() = PreviewHost { state, store, nav -> CompareScreen("Which oven should I buy?", state, store, nav) }
+private fun ComparePreview() =
+  ChatPreviewHost { state, controller, nav -> CompareScreen("Which oven should I buy?", state, controller, nav) }
 
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
@@ -157,4 +177,4 @@ private fun AccountPreview() = AccountPreviewHost { account, controller, nav -> 
 
 @Preview(showBackground = true, showSystemUi = true, uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES)
 @Composable
-private fun ChatsDarkPreview() = PreviewHost { state, store, nav -> ChatsScreen(state, store, nav) }
+private fun ChatsDarkPreview() = ChatPreviewHost { state, controller, nav -> ChatsScreen(state, controller, 1, nav) }

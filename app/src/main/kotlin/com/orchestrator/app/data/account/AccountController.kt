@@ -126,6 +126,11 @@ class AccountController(
     }
   }
 
+  /** Another part of the app found the session over, such as a chat request refused with 401. */
+  fun sessionEnded() {
+    if (_state.value.signedIn) endSession("You've been signed out. Sign in again to continue.")
+  }
+
   private fun keyResult(result: ApiResult<ProviderKey>, provider: Provider): SaveKeyResult =
     when (result) {
       is ApiResult.Ok -> {

@@ -31,13 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.orchestrator.app.AppNavigator
 import com.orchestrator.app.Approvals
-import com.orchestrator.app.ChatDetail
+import com.orchestrator.app.ImportedChat
 import com.orchestrator.app.ImportChats
 import com.orchestrator.app.data.mock.ImportStage
 import com.orchestrator.app.data.mock.MockState
 import com.orchestrator.app.data.mock.MockStore
 import com.orchestrator.app.data.mock.Provider
-import com.orchestrator.app.ui.chats.ChatRow
 import com.orchestrator.app.ui.components.AppScaffold
 import com.orchestrator.app.ui.components.ApprovalsBell
 import com.orchestrator.app.ui.components.EmptyState
@@ -75,13 +74,13 @@ fun LibraryScreen(state: MockState, store: MockStore, nav: AppNavigator) {
         query.isNotBlank() ->
           LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             items(hits, key = { it.chat.id }) { hit ->
-              ChatRow(hit.chat, hit.snippet) { nav.go(ChatDetail(hit.chat.id)) }
+              ImportedChatRow(hit.chat, hit.snippet) { nav.go(ImportedChat(hit.chat.id)) }
             }
           }
         else ->
           LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             item { SectionHeader("Imported chats") }
-            items(imported, key = { it.id }) { chat -> ChatRow(chat) { nav.go(ChatDetail(chat.id)) } }
+            items(imported, key = { it.id }) { chat -> ImportedChatRow(chat) { nav.go(ImportedChat(chat.id)) } }
           }
       }
     }

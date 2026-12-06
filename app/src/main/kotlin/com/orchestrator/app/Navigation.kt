@@ -39,12 +39,18 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import com.orchestrator.app.data.account.AccountController
 import com.orchestrator.app.data.account.ApiAccountGateway
 import com.orchestrator.app.data.account.CredentialManagerGoogleAuth
 import com.orchestrator.app.data.account.KeystoreTokenStore
 import com.orchestrator.app.data.account.PreviewGateway
-import com.orchestrator.app.data.account.createApi
+import com.orchestrator.app.data.account.createClients
+import com.orchestrator.app.data.chat.ApiChatGateway
+import com.orchestrator.app.data.chat.ChatController
+import com.orchestrator.app.data.chat.PreviewChatGateway
 import com.orchestrator.app.data.mock.MockStore
 import com.orchestrator.app.ui.agents.AgentDetailScreen
 import com.orchestrator.app.ui.agents.AgentsScreen
@@ -57,6 +63,7 @@ import com.orchestrator.app.ui.chats.ChatDetailScreen
 import com.orchestrator.app.ui.chats.ChatsScreen
 import com.orchestrator.app.ui.chats.CompareScreen
 import com.orchestrator.app.ui.library.ImportScreen
+import com.orchestrator.app.ui.library.ImportedChatScreen
 import com.orchestrator.app.ui.library.LibraryScreen
 import com.orchestrator.app.ui.settings.AccountScreen
 import com.orchestrator.app.ui.settings.AddKeyScreen
@@ -69,14 +76,23 @@ import com.orchestrator.app.ui.signin.SignInScreen
 class AppViewModel(application: Application) : AndroidViewModel(application) {
   val store = MockStore(viewModelScope)
   private val tokens = KeystoreTokenStore(application)
+  private val clients = createClients(BuildConfig.API_BASE_URL, tokens)
+  private val apiChats = ApiChatGateway(clients.chat, clients.streamer, tokens)
+  private val previewChats = PreviewChatGateway { provider -> store.state.value.usableKey(provider) != null }
   val account =
     AccountController(
-      gateway = ApiAccountGateway(createApi(BuildConfig.API_BASE_URL, tokens), tokens),
+      gateway = ApiAccountGateway(clients.account, tokens),
       previewGateway = PreviewGateway(store),
       google = CredentialManagerGoogleAuth(BuildConfig.GOOGLE_WEB_CLIENT_ID),
       scope = viewModelScope,
       startSignedIn = tokens.load() != null,
       onRealKeys = store::setKeys,
+    )
+  val chats =
+    ChatController(
+      gateway = { if (account.state.value.preview) previewChats else apiChats },
+      scope = viewModelScope,
+      onSessionEnded = account::sessionEnded,
     )
 
   private val connectivity = application.getSystemService(ConnectivityManager::class.java)
@@ -90,6 +106,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   init {
     reportConnection(connectivity.activeNetwork != null)
     connectivity.registerDefaultNetworkCallback(networkCallback)
+    // Saving or deleting a key changes which models can be used.
+    viewModelScope.launch {
+      account.state.map { it.signedIn to it.keys }.distinctUntilChanged().collect { (signedIn, _) ->
+        if (signedIn) chats.loadModels(force = true)
+      }
+    }
   }
 
   /** In the preview, the offline switch in Settings decides instead. */
@@ -104,6 +126,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
   fun resetSampleData() {
     store.reset()
+    chats.reset()
     reportConnection(connectivity.activeNetwork != null)
   }
 
@@ -157,6 +180,7 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
   val nav = remember(backStack) { AppNavigator(backStack) }
   val store = viewModel.store
   val state by store.state.collectAsStateWithLifecycle()
+  val chatState by viewModel.chats.state.collectAsStateWithLifecycle()
   val current = backStack.lastOrNull()
   val showTabs = current in MainTabs
 
@@ -202,13 +226,15 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
               onPreview = viewModel::startPreview,
             )
           }
-          entry<Chats> { ChatsScreen(state, store, nav) }
+          entry<Chats> { ChatsScreen(chatState, viewModel.chats, state.pendingApprovals.size, nav) }
           entry<Agents> { AgentsScreen(state, nav) }
           entry<Automations> { AutomationsScreen(state, store, nav) }
           entry<Library> { LibraryScreen(state, store, nav) }
           entry<Settings> { SettingsScreen(state, store, account, nav) }
-          entry<ChatDetail> { ChatDetailScreen(it.chatId, state, store, nav) }
-          entry<Compare> { CompareScreen(it.prompt, state, store, nav) }
+          entry<ChatDetail> { ChatDetailScreen(it.chatId, chatState, viewModel.chats, nav) }
+          entry<NewChat> { ChatDetailScreen(null, chatState, viewModel.chats, nav) }
+          entry<Compare> { CompareScreen(it.prompt, chatState, viewModel.chats, nav) }
+          entry<ImportedChat> { ImportedChatScreen(it.chatId, state, nav) }
           entry<AgentDetail> { AgentDetailScreen(it.agentId, state, store, nav) }
           entry<RunDetail> { RunDetailScreen(it.runId, state, store, nav) }
           entry<Approvals> { ApprovalsScreen(state, store, nav) }
