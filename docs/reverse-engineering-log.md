@@ -23,6 +23,8 @@ n8n is studied for capabilities and design ideas only. Its code must not be copi
 | CrewAI source (phase 2) | commit `758b2c1` | not applicable |
 | LangGraph source (phase 3) | commit `1947e3b` | not applicable |
 | CrewAI source (phase 3) | commit `4a8b2e5` | not applicable |
+| LangGraph 1.2.25 and MCP SDK 2.3.0 (phase 4) | installed packages | not applicable |
+| Sources for phases 4 to 6 | the phase 3 commits above, n8n at `n8n@2.46.5` | not applicable |
 
 Packages were downloaded with install scripts disabled and were never executed. REA parsed them as inert text, so nothing below shows runtime behaviour.
 
@@ -279,3 +281,80 @@ Not in any of the three products. From general knowledge, to be checked against 
 | Importing the same export again skips chats already imported | People re-export to pick up new chats |
 | Imported chats can be continued with the person's own key | "Your whole AI history in one place" includes carrying on an old conversation |
 | Treat imported text as untrusted when it is later sent to a model | It can carry prompt injection (capability analysis) |
+
+## Phases 4 and 5: agents and teams
+
+Done on 2026-12-06. Phase 4 was checked in the installed LangGraph 1.2.25 and MCP SDK 2.3.0 packages before its code. This record and the source reading below were added before phase 6. Sources were read in n8n `packages/@n8n/agents/src/runtime` and CrewAI `lib/crewai/src/crewai/tools/agent_tools`.
+
+### LangGraph
+
+**Observed:**
+- `interrupt()` pauses a run, and `Command(resume=…)` carries it on. The node that paused runs again from its start.
+- Services can be given to a run through `context=`, so they are never written to a checkpoint.
+- The official Postgres checkpointer uses psycopg. Its async mode can't run on Windows' default event loop.
+
+**Inferred:** approvals fit `interrupt()` well. The node that asks must do nothing else, or its work repeats on resume.
+
+### n8n agents
+
+**Observed:**
+- `budget-guardrail.ts` checks before each model call and stops when a session cap or a monthly budget (per agent, keyed by month) is already spent. The call that crosses the line is still recorded.
+- A budget of 0 means no cap.
+- Spending is counted in dollars from the model's reported cost. A call with no cost adds nothing.
+
+**Inferred:** this is the design Orchestrator chose independently, except that Orchestrator counts tokens, because a dependable price for every model isn't available.
+
+### CrewAI delegation
+
+**Observed:**
+- `DelegateWorkTool` and `AskQuestionTool` are one tool each, taking the co-worker's role as a text argument. Names are matched loosely (case and spaces ignored, quotes removed), because "less-powerful LLMs" produce broken JSON.
+- When no co-worker matches, the tool returns the list of valid names as an error.
+
+**Inferred:** passing a name as an argument invites mismatches. One tool per member removes the matching step entirely.
+
+### Decisions for Orchestrator
+
+| Decision | Reason |
+|---|---|
+| Own SQLAlchemy checkpointer, modelled on `InMemorySaver` | psycopg's async mode fails on Windows, where this is developed |
+| The approval node only calls `interrupt()` | It runs again from its start when resumed |
+| Monthly token budget per agent, checked before each model call | Same shape as n8n's guardrail, and works without a price list |
+| One `ask__<member>` tool per team member, not one delegate tool with a name | No loose name matching, and the model sees each member's purpose |
+| A member's work is a run of its own, found again by the lead's step | Durable across restarts with no second copy, and visible to the person |
+| Members get no tools that ask first, and no members of their own | A member can't pause for approval inside its lead's step, and teams stay one level deep |
+
+## Phase 6: automations
+
+Done on 2026-12-06, before any phase 6 code. Read in n8n `packages/core/src/execution-engine/scheduled-task-manager.ts`, `packages/nodes-base/nodes/Schedule` and `packages/cli/src/webhooks`, and in the LangGraph SDK's `cron.py`.
+
+### n8n schedules
+
+**Observed:**
+- Schedules are cron jobs held in memory and registered only on the leader instance. The time a job was due is used as the key of that firing.
+- The Schedule Trigger offers intervals in seconds, minutes, hours, days, weeks and months, or a cron expression. Day and week rules keep the last firing in the workflow's static data, so "every 2 weeks" can be counted.
+
+**Inferred:** a cron job held in memory doesn't fire while the server is down, and nothing catches up afterwards.
+
+### n8n webhooks
+
+**Observed:**
+- Webhooks are found by method and path, and static paths are cached.
+- Before a workflow sees a request, n8n's own sign-in cookies are stripped from it (`webhook-request-sanitizer.ts`), because browsers send them to `/webhook/*`.
+- Responses can be sent at once, when the workflow ends, or from a "respond" node.
+
+**Inferred:** a webhook address is effectively a password. Anything the sender includes must be treated as untrusted input.
+
+### LangGraph
+
+**Observed:** the platform SDK's crons take a cron schedule, an IANA timezone, an optional end time and a `multitask_strategy` (for example, reject a new run while one is working). Crons are a hosted-platform feature, not part of the open-source library.
+
+### Decisions for Orchestrator
+
+| Decision | Reason |
+|---|---|
+| An automation is an agent, a task and a trigger | One model for agents and automations (capability analysis). Approvals, budgets and tools come with it |
+| Schedule: chosen weekdays at a time, in the person's timezone | Covers personal routines and is easy to set on a phone. Cron expressions are left out |
+| Due times are kept in the database and checked every 30 seconds, with rows locked as they're taken | Survives restarts. A time missed while the server was down runs once when it's back, unlike an in-memory cron |
+| A new run is skipped while the last one is still working or waiting, and the reason is shown | Same idea as LangGraph's reject strategy. Stops a slow run piling up copies |
+| Webhook: a secret address, stored only as a hash and shown once, with a size limit and a rate limit | The address is the password. The body is untrusted, so it is added to the task as information, not instructions |
+| No code steps or direct integrations yet | Code needs a sandbox (capability analysis). MCP servers already give agents integrations |

@@ -272,6 +272,11 @@ class StepStatus(StrEnum):
     FAILED = "failed"
 
 
+class AutomationTrigger(StrEnum):
+    SCHEDULE = "schedule"
+    WEBHOOK = "webhook"
+
+
 class ToolServer(_TimestampMixin, Base):
     """An MCP server a person added. Its tools are listed when it's added or refreshed."""
 
@@ -347,6 +352,41 @@ class AgentMember(Base):
     )
 
 
+class Automation(_TimestampMixin, Base):
+    """A task an agent does when a trigger fires: on a schedule, or when a webhook is called."""
+
+    __tablename__ = "automations"
+    __table_args__ = (
+        CheckConstraint(_one_of("trigger", AutomationTrigger), name="trigger_known"),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 60", name="name_length"),
+        CheckConstraint("schedule_days BETWEEN 0 AND 127", name="days_valid"),
+        CheckConstraint("schedule_minute BETWEEN 0 AND 1439", name="minute_valid"),
+        Index("ix_automations_user_id", "user_id"),
+        # The scheduler looks for automations that are due.
+        Index("ix_automations_next_run_at", "next_run_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(Text)
+    task: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    trigger: Mapped[str] = mapped_column(Text)
+    # For a schedule: the weekdays as bits (1 is Monday, 64 is Sunday), and the time of day in
+    # minutes after midnight, in the person's timezone.
+    schedule_days: Mapped[int] = mapped_column(Integer, default=0)
+    schedule_minute: Mapped[int] = mapped_column(Integer, default=0)
+    timezone: Mapped[str] = mapped_column(Text, default="UTC")
+    # For a webhook: a hash of the secret in its address. The secret itself isn't kept.
+    webhook_secret_hash: Mapped[bytes | None] = mapped_column(LargeBinary, unique=True)
+    # When the schedule is next due, or null when nothing is scheduled.
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why the last trigger didn't start a run, as a fixed code, or null when it did.
+    last_skip: Mapped[str | None] = mapped_column(Text)
+
+
 class Run(_TimestampMixin, Base):
     """One task given to an agent. Its execution state is in the agent_checkpoint tables."""
 
@@ -357,6 +397,7 @@ class Run(_TimestampMixin, Base):
         Index("ix_runs_user_id_created_at", "user_id", "created_at"),
         Index("ix_runs_agent_id_created_at", "agent_id", "created_at"),
         Index("ix_runs_status", "status"),
+        Index("ix_runs_automation_id_created_at", "automation_id", "created_at"),
         # Also finds a lead's member runs, by its first column.
         UniqueConstraint("parent_run_id", "parent_step_key", name="uq_runs_parent_step"),
     )
@@ -382,6 +423,10 @@ class Run(_TimestampMixin, Base):
         ForeignKey("runs.id", ondelete="CASCADE")
     )
     parent_step_key: Mapped[str | None] = mapped_column(Text)
+    # Set when an automation started the run.
+    automation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("automations.id", ondelete="SET NULL")
+    )
 
 
 class RunStep(Base):

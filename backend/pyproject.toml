@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings",
     "pyjwt",
     "sqlalchemy[asyncio]",
+    "tzdata>=2026.6",
     "uvicorn",
 ]
 

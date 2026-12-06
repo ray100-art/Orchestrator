@@ -21,6 +21,8 @@ from orchestrator_api.agents_api import (
     tool_servers_router,
 )
 from orchestrator_api.auth import router as auth_router
+from orchestrator_api.automations import AutomationScheduler
+from orchestrator_api.automations_api import automations_router, webhooks_router
 from orchestrator_api.chats import ReplyRunner
 from orchestrator_api.chats import router as chats_router
 from orchestrator_api.config import Settings
@@ -65,6 +67,7 @@ def create_app(
     model_lister: ModelLister | None = None,
     model_caller: ModelCaller | None = None,
     tool_connector: ToolConnector | None = None,
+    check_schedules: bool = True,
 ) -> FastAPI:
     settings = settings or Settings()
     configure_logging()
@@ -80,6 +83,7 @@ def create_app(
     reply_runner = ReplyRunner()
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     agent_runner = AgentRunner(session_factory)
+    scheduler = AutomationScheduler(session_factory, agent_runner)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -90,7 +94,10 @@ def create_app(
                 logger.info("Resumed %d agent runs", resumed)
         except Exception as error:
             logger.error("Resuming agent runs failed: %s", type(error).__name__)
+        if check_schedules:
+            scheduler.begin(app.state)
         yield
+        await scheduler.close()
         # Replies still being written are saved as stopped, not left in progress.
         await reply_runner.stop_all()
         # Agent runs are left as working, to carry on at the next start.
@@ -127,6 +134,8 @@ def create_app(
     app.state.tool_connector = tool_connector or connect_mcp
     app.state.agent_runner = agent_runner
     app.state.agent_rate_limiter = RateLimiter(limit=30, window_seconds=60)
+    app.state.webhook_rate_limiter = RateLimiter(limit=10, window_seconds=60)
+    app.state.automation_scheduler = scheduler
     app.include_router(auth_router)
     app.include_router(provider_keys_router)
     app.include_router(chats_router)
@@ -137,6 +146,8 @@ def create_app(
     app.include_router(agents_router)
     app.include_router(runs_router)
     app.include_router(approvals_router)
+    app.include_router(automations_router)
+    app.include_router(webhooks_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(_: Request, error: RequestValidationError) -> JSONResponse:
