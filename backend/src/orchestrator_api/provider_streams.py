@@ -89,6 +89,8 @@ class ProviderErrorCode(StrEnum):
     RATE_LIMITED = "rate_limited"
     MODEL_UNAVAILABLE = "model_unavailable"
     REQUEST_REJECTED = "request_rejected"
+    # The conversation is longer than the model accepts.
+    CHAT_TOO_LONG = "chat_too_long"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     # The connection failed or ended before the reply was finished.
     NETWORK_ERROR = "network_error"
@@ -154,7 +156,29 @@ def _int(value: object) -> int:
 # ----- HTTP errors before the stream starts -----
 
 
-def _code_for_status(status: int) -> ProviderErrorCode:
+# How each provider says the conversation is too long, checked on 2026-11-16. Anthropic: 400
+# "prompt is too long". OpenAI: code "context_length_exceeded". Google: 400 INVALID_ARGUMENT,
+# "The input token count (N) exceeds the maximum number of tokens allowed (M)". None of these
+# are documented as fixed, so they're matched loosely and only on a refused request.
+_TOO_LONG_PHRASES = (
+    "prompt is too long",
+    "context_length_exceeded",
+    "exceeds the context window",
+    "input token count",
+    "exceeds the maximum number of tokens",
+)
+
+
+def _says_too_long(text: str) -> bool:
+    lowered = text.lower()
+    return any(phrase in lowered for phrase in _TOO_LONG_PHRASES)
+
+
+def _code_for_status(status: int, body: str = "") -> ProviderErrorCode:
+    # Anthropic's 413 means the request was over its size limit, which only a very long chat
+    # can reach, since each message is capped.
+    if status == 413 or (status == 400 and _says_too_long(body)):
+        return ProviderErrorCode.CHAT_TOO_LONG
     if status == 401:
         return ProviderErrorCode.KEY_REJECTED
     if status == 402:
@@ -174,14 +198,14 @@ def _openai_status_code(status: int, body: str) -> ProviderErrorCode:
     # OpenAI uses 429 both for going too fast and for running out of credit.
     if status == 429 and "insufficient_quota" in body:
         return ProviderErrorCode.OUT_OF_CREDIT
-    return _code_for_status(status)
+    return _code_for_status(status, body)
 
 
 def _google_status_code(status: int, body: str) -> ProviderErrorCode:
     # Google has used 400 with this reason for a bad key, and 403 for leaked or denied keys.
     if (status == 400 and "API_KEY_INVALID" in body) or status == 403:
         return ProviderErrorCode.KEY_REJECTED
-    return _code_for_status(status)
+    return _code_for_status(status, body)
 
 
 # ----- Anthropic -----
@@ -192,7 +216,7 @@ _ANTHROPIC_ERROR_TYPES = {
     "billing_error": ProviderErrorCode.OUT_OF_CREDIT,
     "not_found_error": ProviderErrorCode.MODEL_UNAVAILABLE,
     "invalid_request_error": ProviderErrorCode.REQUEST_REJECTED,
-    "request_too_large": ProviderErrorCode.REQUEST_REJECTED,
+    "request_too_large": ProviderErrorCode.CHAT_TOO_LONG,
     "rate_limit_error": ProviderErrorCode.RATE_LIMITED,
     "api_error": ProviderErrorCode.PROVIDER_UNAVAILABLE,
     "timeout_error": ProviderErrorCode.PROVIDER_UNAVAILABLE,
@@ -247,9 +271,12 @@ async def _anthropic_events(events: AsyncIterator[_Event]) -> AsyncIterator[Stre
             yield ReplyEnd(reason, Usage(input_tokens, output_tokens))
             return
         elif kind == "error":
-            error_type = (payload.get("error") or {}).get("type")
+            error = payload.get("error") or {}
+            message = error.get("message")
+            if isinstance(message, str) and _says_too_long(message):
+                raise ProviderError(ProviderErrorCode.CHAT_TOO_LONG)
             raise ProviderError(
-                _ANTHROPIC_ERROR_TYPES.get(error_type, ProviderErrorCode.PROVIDER_ERROR)
+                _ANTHROPIC_ERROR_TYPES.get(error.get("type"), ProviderErrorCode.PROVIDER_ERROR)
             )
     raise ProviderError(ProviderErrorCode.NETWORK_ERROR)
 
@@ -261,6 +288,7 @@ _OPENAI_ERROR_CODES = {
     "insufficient_quota": ProviderErrorCode.OUT_OF_CREDIT,
     "rate_limit_exceeded": ProviderErrorCode.RATE_LIMITED,
     "model_not_found": ProviderErrorCode.MODEL_UNAVAILABLE,
+    "context_length_exceeded": ProviderErrorCode.CHAT_TOO_LONG,
     "server_error": ProviderErrorCode.PROVIDER_UNAVAILABLE,
     "vector_store_timeout": ProviderErrorCode.PROVIDER_UNAVAILABLE,
 }
@@ -373,7 +401,11 @@ async def _google_events(events: AsyncIterator[_Event]) -> AsyncIterator[StreamE
     async for event in events:
         payload = _parse(event)
         if "error" in payload:
-            status = (payload.get("error") or {}).get("status")
+            error = payload.get("error") or {}
+            status = error.get("status")
+            message = error.get("message")
+            if isinstance(message, str) and _says_too_long(message):
+                raise ProviderError(ProviderErrorCode.CHAT_TOO_LONG)
             raise ProviderError(
                 _GOOGLE_ERROR_STATUSES.get(status, ProviderErrorCode.PROVIDER_ERROR)
             )
@@ -419,9 +451,7 @@ class _Adapter:
 
 
 _ADAPTERS = {
-    Provider.ANTHROPIC: _Adapter(
-        _anthropic_request, lambda status, _body: _code_for_status(status), _anthropic_events
-    ),
+    Provider.ANTHROPIC: _Adapter(_anthropic_request, _code_for_status, _anthropic_events),
     Provider.OPENAI: _Adapter(_openai_request, _openai_status_code, _openai_events),
     Provider.GOOGLE: _Adapter(_google_request, _google_status_code, _google_events),
 }
