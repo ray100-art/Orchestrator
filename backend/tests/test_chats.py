@@ -9,6 +9,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text, update
@@ -51,11 +52,11 @@ class ScriptedProvider:
 
     def __init__(self) -> None:
         self.calls: list[tuple[Provider, str, ChatRequest]] = []
-        self.scripts: list[list[StreamEvent | Exception]] = []
+        self.scripts: list[list[StreamEvent | Exception | asyncio.Event]] = []
         self.closed = 0
         self.hang_after_script = False
 
-    def next_reply(self, *events: StreamEvent | Exception) -> None:
+    def next_reply(self, *events: StreamEvent | Exception | asyncio.Event) -> None:
         self.scripts.append(list(events))
 
     async def __call__(
@@ -71,6 +72,10 @@ class ScriptedProvider:
             for item in script:
                 if isinstance(item, Exception):
                     raise item
+                if isinstance(item, asyncio.Event):
+                    # Waits here until the test lets the reply go on.
+                    await item.wait()
+                    continue
                 yield item
             if self.hang_after_script:
                 await asyncio.sleep(3600)
@@ -388,6 +393,7 @@ def test_invalid_messages_are_refused(client: TestClient, body: dict) -> None:
         (ProviderError(ProviderErrorCode.RATE_LIMITED), "failed", "rate_limited", "error"),
         (ProviderError(ProviderErrorCode.NETWORK_ERROR), "failed", "network_error", "error"),
         (ProviderError(ProviderErrorCode.KEY_REJECTED), "failed", "key_rejected", "error"),
+        (ProviderError(ProviderErrorCode.CHAT_TOO_LONG), "failed", "chat_too_long", "error"),
         (RuntimeError(f"boom {SECRET_TEXT}"), "failed", "server_error", "error"),
     ],
 )
@@ -458,6 +464,8 @@ def test_regenerating_adds_a_version_and_switching_shows_the_other(
     messages = path(client, headers, chat["id"])
     assert [m["content"] for m in messages] == ["Question", "Second answer"]
     assert has(messages[-1], {"version": 2, "version_count": 2})
+    assert messages[-1]["sibling_ids"] == [first_reply["id"], messages[-1]["id"]]
+    assert messages[0]["sibling_ids"] == [messages[0]["id"]]
 
     switched = client.put(f"/v1/chats/{chat['id']}/active/{first_reply['id']}", headers=headers)
     assert switched.status_code == 200
@@ -534,6 +542,122 @@ def test_regenerate_and_edit_need_the_right_kind_of_message(client: TestClient) 
     assert code_of(edit) == "message_not_found"
     missing = client.post(f"{base}/{uuid.uuid4()}/regenerate", headers=headers)
     assert missing.status_code == 404
+
+
+# ----- Sending again -----
+
+
+def send_with_id(
+    client: TestClient,
+    headers: dict[str, str],
+    chat_id: str,
+    message_id: uuid.UUID,
+    message: str = "Hello",
+):
+    return client.post(
+        f"/v1/chats/{chat_id}/messages",
+        headers=headers,
+        json={"text": message, "message_id": str(message_id)},
+    )
+
+
+def test_sending_the_same_message_again_replays_the_saved_reply(
+    client: TestClient, provider: ScriptedProvider
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    message_id = uuid.uuid4()
+    first = events(send_with_id(client, headers, chat["id"], message_id))
+    assert first[0][1]["user_message"]["id"] == str(message_id)
+
+    again = events(send_with_id(client, headers, chat["id"], message_id))
+    assert [name for name, _ in again] == ["start", "done"]
+    assert again[0][1]["user_message"]["id"] == str(message_id)
+    assert again[0][1]["reply_id"] == first[0][1]["reply_id"]
+    assert has(again[-1][1]["reply"], {"content": "Sure.", "status": "complete"})
+    # Only one copy, and the provider was asked once.
+    assert len(path(client, headers, chat["id"])) == 2
+    assert len(provider.calls) == 1
+
+
+def test_a_repeated_failed_reply_is_replayed_as_failed(
+    client: TestClient, provider: ScriptedProvider
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    provider.next_reply(ProviderError(ProviderErrorCode.CHAT_TOO_LONG))
+    message_id = uuid.uuid4()
+    events(send_with_id(client, headers, chat["id"], message_id))
+    name, data = events(send_with_id(client, headers, chat["id"], message_id))[-1]
+    assert name == "error"
+    assert has(data["reply"], {"status": "failed", "error_code": "chat_too_long"})
+    assert len(provider.calls) == 1
+
+
+def test_a_repeat_of_a_reply_still_being_written_says_so(
+    client: TestClient, test_database_url: str, provider: ScriptedProvider
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    message_id = uuid.uuid4()
+    reply_id = events(send_with_id(client, headers, chat["id"], message_id))[0][1]["reply_id"]
+    mark_streaming(test_database_url, reply_id)
+
+    received = events(send_with_id(client, headers, chat["id"], message_id))
+    assert received[-1] == ("error", {"reply_id": reply_id, "code": "reply_in_progress"})
+    assert len(provider.calls) == 1
+
+
+def test_an_edit_sent_again_is_replayed_too(client: TestClient, provider: ScriptedProvider) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    events(send(client, headers, chat["id"], "Frist"))
+    first = path(client, headers, chat["id"])[0]
+    edit_id = uuid.uuid4()
+    url = f"/v1/chats/{chat['id']}/messages/{first['id']}/edit"
+    body = {"text": "First", "message_id": str(edit_id)}
+    events(client.post(url, headers=headers, json=body))
+    again = events(client.post(url, headers=headers, json=body))
+    assert again[0][1]["user_message"]["id"] == str(edit_id)
+    assert path(client, headers, chat["id"])[0]["version_count"] == 2
+    assert len(provider.calls) == 2
+
+
+def test_a_message_id_cant_be_reused_for_something_else(
+    client: TestClient, provider: ScriptedProvider
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    other_chat = new_chat(client, headers)
+    message_id = uuid.uuid4()
+    events(send_with_id(client, headers, chat["id"], message_id, "Hello"))
+    reply_id = path(client, headers, chat["id"])[1]["id"]
+
+    for response in (
+        send_with_id(client, headers, chat["id"], message_id, "Different text"),
+        send_with_id(client, headers, other_chat["id"], message_id, "Hello"),
+        send_with_id(client, headers, chat["id"], uuid.UUID(reply_id), "Hello"),
+    ):
+        assert response.status_code == 409
+        assert code_of(response) == "message_id_in_use"
+    # Another person's ID is refused the same way, without showing their message.
+    stranger = sign_in(client, "stranger")
+    stranger_chat = new_chat(client, stranger)
+    refused = send_with_id(client, stranger, stranger_chat["id"], message_id, "Hello")
+    assert refused.status_code == 409
+    assert "Sure." not in refused.text
+    assert len(provider.calls) == 1
+
+
+def test_a_repeat_in_another_persons_chat_is_not_found(client: TestClient) -> None:
+    owner = sign_in(client, "owner")
+    chat = new_chat(client, owner)
+    message_id = uuid.uuid4()
+    events(send_with_id(client, owner, chat["id"], message_id))
+    other = sign_in(client, "other")
+    response = send_with_id(client, other, chat["id"], message_id)
+    assert response.status_code == 404
+    assert code_of(response) == "chat_not_found"
 
 
 # ----- One reply at a time -----
@@ -658,23 +782,28 @@ def test_signed_out_requests_are_refused(client: TestClient) -> None:
 # ----- Stopping -----
 
 
-def test_closing_the_connection_stops_the_reply_and_keeps_its_text(
-    client: TestClient, provider: ScriptedProvider, test_database_url: str
-) -> None:
-    headers = sign_in(client)
-    chat = new_chat(client, headers)
-    provider.next_reply(TextPiece("Once upon"), TextPiece(" a time"))
-    provider.hang_after_script = True
+class LiveApp:
+    """The app in this test's own event loop, so a reply can carry on after a request ends."""
 
-    async def send_then_hang_up() -> list[bytes]:
-        # A separate app, so its database connections belong to this event loop.
-        app = create_app(
-            make_settings(test_database_url),
+    def __init__(self, url: str, provider: ScriptedProvider, headers: dict[str, str]) -> None:
+        self.app = create_app(
+            make_settings(url),
             google_verifier=fake_google,
             key_checker=accept_any_key,
             chat_streamer=provider,
         )
-        body = json.dumps({"text": "Tell me a story"}).encode()
+        self.headers = headers
+        self.http = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://testserver"
+        )
+
+    async def close(self) -> None:
+        await self.http.aclose()
+        await self.app.state.session_factory.kw["bind"].dispose()
+
+    async def send_and_hang_up(self, chat_id: str, until: bytes, text: str = "Tell me a story"):
+        """Sends a message, then disconnects once ``until`` has arrived. Returns the events."""
+        body = json.dumps({"text": text}).encode()
         received: list[bytes] = []
         requested = False
 
@@ -689,50 +818,194 @@ def test_closing_the_connection_stops_the_reply_and_keeps_its_text(
         async def send_to_app(message: dict) -> None:
             if message["type"] == "http.response.body":
                 received.append(message["body"])
-                # Hang up once both pieces of text have arrived.
-                if b" a time" in b"".join(received):
+                if until in b"".join(received):
                     raise OSError("connection closed")
 
+        url = f"/v1/chats/{chat_id}/messages"
         scope = {
             "type": "http",
             "asgi": {"version": "3.0", "spec_version": "2.4"},
             "http_version": "1.1",
             "method": "POST",
             "scheme": "http",
-            "path": f"/v1/chats/{chat['id']}/messages",
-            "raw_path": f"/v1/chats/{chat['id']}/messages".encode(),
+            "path": url,
+            "raw_path": url.encode(),
             "query_string": b"",
             "root_path": "",
             "headers": [
-                (b"authorization", headers["Authorization"].encode()),
+                (b"authorization", self.headers["Authorization"].encode()),
                 (b"content-type", b"application/json"),
             ],
             "client": ("127.0.0.1", 1234),
             "server": ("testserver", 80),
         }
-        try:
-            # Starlette reports the hang-up as ClientDisconnect. The reply must be saved by then.
-            with contextlib.suppress(ClientDisconnect):
-                await asyncio.wait_for(app(scope, receive, send_to_app), timeout=120)
-        finally:
-            await app.state.session_factory.kw["bind"].dispose()
-        return received
+        with contextlib.suppress(ClientDisconnect, OSError):
+            await asyncio.wait_for(self.app(scope, receive, send_to_app), timeout=60)
+        return parse_events(b"".join(received).decode())
 
-    received = asyncio.run(send_then_hang_up())
-    assert b"Once upon" in b"".join(received)
+    async def replies_finished(self) -> None:
+        runner = self.app.state.reply_runner
+        for _ in range(600):
+            if not runner._running:
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError("The reply didn't finish")
+
+
+def parse_events(body: str) -> list[tuple[str, dict]]:
+    parsed = []
+    for block in body.strip().split("\n\n"):
+        if block:
+            lines = dict(line.split(": ", 1) for line in block.splitlines())
+            parsed.append((lines["event"], json.loads(lines["data"])))
+    return parsed
+
+
+def live(url: str, provider: ScriptedProvider, headers: dict[str, str], test) -> None:
+    async def go() -> None:
+        app = LiveApp(url, provider, headers)
+        try:
+            await test(app)
+        finally:
+            await app.close()
+
+    asyncio.run(go())
+
+
+def test_the_reply_carries_on_after_the_app_disconnects(
+    client: TestClient, provider: ScriptedProvider, test_database_url: str
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+
+    async def test(app: LiveApp) -> None:
+        go_on = asyncio.Event()
+        provider.next_reply(
+            TextPiece("Once upon"),
+            go_on,
+            TextPiece(" a time"),
+            ReplyEnd(FinishReason.COMPLETE, Usage(5, 4)),
+        )
+        received = await app.send_and_hang_up(chat["id"], b"Once upon")
+        assert [name for name, _ in received] == ["start", "text"]
+        assert [data["seq"] for _, data in received] == [1, 2]
+        go_on.set()
+        await app.replies_finished()
+
+    live(test_database_url, provider, headers, test)
     assert provider.closed == 1
-    reply = path(client, headers, chat["id"])[-1]
     assert has(
-        reply,
-        {
-            "content": "Once upon a time",
-            "status": "stopped",
-            "error_code": None,
-        },
+        path(client, headers, chat["id"])[-1],
+        {"content": "Once upon a time", "status": "complete", "output_tokens": 4},
+    )
+
+
+def test_following_a_reply_picks_up_after_the_last_event(
+    client: TestClient, provider: ScriptedProvider, test_database_url: str
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    reply_ids: list[str] = []
+
+    async def test(app: LiveApp) -> None:
+        go_on = asyncio.Event()
+        provider.next_reply(
+            TextPiece("Once upon"),
+            go_on,
+            TextPiece(" a time"),
+            ReplyEnd(FinishReason.COMPLETE, Usage(5, 4)),
+        )
+        received = await app.send_and_hang_up(chat["id"], b"Once upon")
+        reply_id = received[0][1]["reply_id"]
+        reply_ids.append(reply_id)
+        url = f"/v1/chats/{chat['id']}/replies/{reply_id}/events"
+        following = asyncio.create_task(app.http.get(url, params={"after": 2}, headers=headers))
+        await asyncio.sleep(0.2)
+        go_on.set()
+        response = await asyncio.wait_for(following, timeout=60)
+        picked_up = parse_events(response.text)
+        assert [(name, data["seq"]) for name, data in picked_up] == [("text", 3), ("done", 4)]
+        assert picked_up[0][1]["text"] == " a time"
+        assert picked_up[-1][1]["reply"]["content"] == "Once upon a time"
+
+    live(test_database_url, provider, headers, test)
+
+    # Once saved, following gives just the saved ending.
+    url = f"/v1/chats/{chat['id']}/replies/{reply_ids[0]}/events"
+    ended = events(client.get(url, headers=headers))
+    assert [name for name, _ in ended] == ["done"]
+    assert ended[0][1]["reply"]["content"] == "Once upon a time"
+
+
+def test_stopping_a_reply_keeps_the_text_so_far(
+    client: TestClient, provider: ScriptedProvider, test_database_url: str
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    provider.next_reply(TextPiece("Once upon"), TextPiece(" a time"))
+    provider.hang_after_script = True
+
+    async def test(app: LiveApp) -> None:
+        received = await app.send_and_hang_up(chat["id"], b" a time")
+        reply_id = received[0][1]["reply_id"]
+        url = f"/v1/chats/{chat['id']}/replies/{reply_id}/stop"
+        stopped = await app.http.post(url, headers=headers)
+        assert stopped.status_code == 200, stopped.text
+        assert has(stopped.json(), {"content": "Once upon a time", "status": "stopped"})
+        # Stopping again changes nothing.
+        again = await app.http.post(url, headers=headers)
+        assert has(again.json(), {"content": "Once upon a time", "status": "stopped"})
+
+    live(test_database_url, provider, headers, test)
+    assert provider.closed == 1
+    assert has(
+        path(client, headers, chat["id"])[-1],
+        {"content": "Once upon a time", "status": "stopped", "error_code": None},
     )
     # The chat is free for the next message.
     provider.hang_after_script = False
     assert send(client, headers, chat["id"]).status_code == 200
+
+
+def test_shutting_down_saves_replies_as_stopped(
+    client: TestClient, provider: ScriptedProvider, test_database_url: str
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    provider.next_reply(TextPiece("Half"))
+    provider.hang_after_script = True
+
+    async def test(app: LiveApp) -> None:
+        await app.send_and_hang_up(chat["id"], b"Half")
+        await app.app.state.reply_runner.stop_all()
+
+    live(test_database_url, provider, headers, test)
+    assert has(path(client, headers, chat["id"])[-1], {"content": "Half", "status": "stopped"})
+
+
+def test_only_the_owner_can_follow_or_stop_a_reply(
+    client: TestClient, provider: ScriptedProvider
+) -> None:
+    headers = sign_in(client)
+    chat = new_chat(client, headers)
+    other_chat = new_chat(client, headers)
+    reply_id = events(send(client, headers, chat["id"]))[0][1]["reply_id"]
+    stranger = sign_in(client, "stranger")
+
+    for method, suffix in (("get", "events"), ("post", "stop")):
+        url = f"/v1/chats/{chat['id']}/replies/{reply_id}/{suffix}"
+        refused = client.request(method.upper(), url, headers=stranger)
+        assert refused.status_code == 404
+        assert code_of(refused) == "chat_not_found"
+        # A reply from another chat isn't found through this one.
+        wrong = f"/v1/chats/{other_chat['id']}/replies/{reply_id}/{suffix}"
+        refused = client.request(method.upper(), wrong, headers=headers)
+        assert refused.status_code == 404
+        assert code_of(refused) == "message_not_found"
+
+    user_message = path(client, headers, chat["id"])[0]["id"]
+    url = f"/v1/chats/{chat['id']}/replies/{user_message}/stop"
+    assert code_of(client.post(url, headers=headers)) == "message_not_found"
 
 
 # ----- Privacy -----
