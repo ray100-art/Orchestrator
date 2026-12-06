@@ -237,6 +237,8 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
   val agentsState by viewModel.agents.state.collectAsStateWithLifecycle()
   val automationsState by viewModel.automations.state.collectAsStateWithLifecycle()
   val approvalsWaiting = agentsState.approvals.size
+  // Drafting an automation uses the first provider with a key, and its default model.
+  val drafter = chatState.models.usable.firstOrNull()?.let { models -> models.defaultModel?.let { models.provider to it } }
   val current = backStack.lastOrNull()
   val showTabs = current in MainTabs
 
@@ -301,11 +303,11 @@ fun MainNavigation(viewModel: AppViewModel = viewModel()) {
           entry<AutomationDetail> { AutomationDetailScreen(it.automationId, automationsState, viewModel.automations, nav) }
           entry<NewAutomation> {
             LaunchedEffect(Unit) { viewModel.agents.refresh() }
-            EditAutomationScreen(null, it.request, automationsState, viewModel.automations, agentsState.agents, nav)
+            EditAutomationScreen(null, it.request, automationsState, viewModel.automations, agentsState.agents, drafter, nav)
           }
           entry<EditAutomation> {
             LaunchedEffect(Unit) { viewModel.agents.refresh() }
-            EditAutomationScreen(it.automationId, "", automationsState, viewModel.automations, agentsState.agents, nav)
+            EditAutomationScreen(it.automationId, "", automationsState, viewModel.automations, agentsState.agents, drafter, nav)
           }
           entry<ImportChats> { ImportScreen(libraryState, viewModel.library, state.offline, account.preview, nav) }
           entry<ApiKeys> { ApiKeysScreen(account, controller, nav) }

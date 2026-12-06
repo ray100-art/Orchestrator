@@ -63,6 +63,13 @@ data class AutomationDraft(
   }
 }
 
+/** What drafting from a description gave: a draft to review, or a question back. */
+sealed interface DraftOutcome {
+  data class Proposed(val draft: AutomationDraft, val explanation: String) : DraftOutcome
+
+  data class Question(val text: String) : DraftOutcome
+}
+
 /** A saved automation, with its webhook address when one was just made. It's shown only then. */
 data class SavedAutomation(val automation: AutomationInfo, val webhookUrl: String?)
 

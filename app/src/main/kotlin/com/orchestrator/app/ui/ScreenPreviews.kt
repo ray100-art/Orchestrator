@@ -213,7 +213,7 @@ private fun AutomationDetailPreview() =
 @Composable
 private fun NewAutomationPreview() =
   AutomationsPreviewHost { state, controller, agents, nav ->
-    EditAutomationScreen(null, "Every morning, send me a summary", state, controller, agents, nav)
+    EditAutomationScreen(null, "Every morning, send me a summary", state, controller, agents, Provider.CLAUDE to "sample", nav)
   }
 
 @Preview(showBackground = true, showSystemUi = true)

@@ -66,6 +66,8 @@ import com.orchestrator.app.data.automation.AutomationTrigger
 import com.orchestrator.app.data.automation.AutomationsController
 import com.orchestrator.app.data.automation.AutomationsState
 import com.orchestrator.app.data.automation.DAY_NAMES
+import com.orchestrator.app.data.automation.DraftOutcome
+import com.orchestrator.app.data.mock.Provider
 import com.orchestrator.app.data.automation.skipText
 import com.orchestrator.app.data.automation.triggerText
 import com.orchestrator.app.ui.chats.shortTime
@@ -322,6 +324,55 @@ private fun WebhookCard(automationId: String, state: AutomationsState, controlle
   }
 }
 
+/** Describe the automation in words and have the model fill in the form below. */
+@Composable
+private fun DescribeCard(
+  description: String,
+  onDescription: (String) -> Unit,
+  drafter: Pair<Provider, String>?,
+  drafting: Boolean,
+  question: String?,
+  explanation: String?,
+  onDraft: () -> Unit,
+) {
+  Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text("Describe it", style = MaterialTheme.typography.titleSmall)
+      OutlinedTextField(
+        description,
+        onDescription,
+        Modifier.fillMaxWidth(),
+        placeholder = { Text("Every weekday at 7, summarise the news on solar power for me") },
+        minLines = 2,
+      )
+      when {
+        drafter == null ->
+          Text(
+            "Add an API key in Settings to draft automations from a description. You can still fill in the form yourself.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+        else ->
+          LoadingButton(
+            text = "Draft it",
+            busyText = "Drafting…",
+            busy = drafting,
+            enabled = description.isNotBlank(),
+            onClick = onDraft,
+          )
+      }
+      drafter?.let { (provider, model) ->
+        Text(
+          "Uses your ${provider.label} key ($model). Nothing is saved until you save it.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      question?.let { InlineMessage(it, MessageTone.INFO) }
+      if (question == null) explanation?.let { InlineMessage(it, MessageTone.INFO) }
+    }
+  }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun EditAutomationScreen(
@@ -330,6 +381,8 @@ fun EditAutomationScreen(
   state: AutomationsState,
   controller: AutomationsController,
   agents: List<AgentInfo>,
+  /** The provider and model to draft with, or null when no provider has a key. */
+  drafter: Pair<Provider, String>?,
   nav: AppNavigator,
 ) {
   val existing = automationId?.let { state.automation(it) }
@@ -337,7 +390,9 @@ fun EditAutomationScreen(
     MissingItem("Automation", nav::back)
     return
   }
-  val start = existing?.toDraft() ?: AutomationDraft(task = initialTask, agentId = agents.singleOrNull()?.id)
+  val start = existing?.toDraft() ?: AutomationDraft(agentId = agents.singleOrNull()?.id)
+  var description by rememberSaveable { mutableStateOf(initialTask) }
+  var explanation by rememberSaveable { mutableStateOf<String?>(null) }
   var name by rememberSaveable { mutableStateOf(start.name) }
   var agentId by rememberSaveable { mutableStateOf(start.agentId) }
   var task by rememberSaveable { mutableStateOf(start.task) }
@@ -346,6 +401,21 @@ fun EditAutomationScreen(
   var time by rememberSaveable { mutableStateOf(start.time) }
   var pickingTime by rememberSaveable { mutableStateOf(false) }
   val draft = start.copy(name = name, agentId = agentId, task = task, trigger = trigger, days = days.toSet(), time = time)
+  // A draft from the model fills the form, for the person to check and change before saving.
+  val proposal = state.proposal
+  LaunchedEffect(proposal) {
+    if (proposal is DraftOutcome.Proposed) {
+      val drafted = proposal.draft
+      name = drafted.name
+      task = drafted.task
+      drafted.agentId?.let { agentId = it }
+      trigger = drafted.trigger
+      if (drafted.days.isNotEmpty()) days = drafted.days.sorted()
+      time = drafted.time
+      explanation = proposal.explanation.ifBlank { "Here's a draft. Check it, then save." }
+      controller.takeDraft()
+    }
+  }
 
   AppScaffold(title = if (existing == null) "New automation" else "Edit automation", onBack = nav::back) { padding ->
     LazyColumn(
@@ -353,6 +423,20 @@ fun EditAutomationScreen(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      if (existing == null) {
+        item {
+          DescribeCard(
+            description = description,
+            onDescription = { description = it.take(2_000) },
+            drafter = drafter,
+            drafting = state.drafting,
+            question = (proposal as? DraftOutcome.Question)?.text,
+            explanation = explanation,
+            onDraft = { drafter?.let { (provider, model) -> controller.draft(description, provider, model) } },
+          )
+        }
+        item { SectionHeader("Details", Modifier.padding(top = 4.dp)) }
+      }
       item {
         OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
       }
