@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from orchestrator_api.auth import CurrentSession, Database
 from orchestrator_api.models import MessageRole, Provider
@@ -125,6 +126,39 @@ def limit_searches(request: Request, session: CurrentSession) -> None:
     enforce(request.app.state.search_rate_limiter, str(session.user_id))
 
 
+async def find(db: AsyncSession, user_id: uuid.UUID, q: str, limit: int = 20) -> list[SearchHit]:
+    """The best match in each of a person's chats, best first."""
+    words = query_words(q)
+    if not words:
+        return []
+    rows = (
+        await db.execute(
+            _SEARCH,
+            {
+                "query": _tsquery(words),
+                "user_id": user_id,
+                "limit": limit,
+                "headline_options": _HEADLINE_OPTIONS,
+            },
+        )
+    ).all()
+    return [
+        SearchHit(
+            chat_id=row.id,
+            title=row.title,
+            provider=row.provider,
+            model=row.model,
+            imported_from=row.imported_from,
+            updated_at=row.updated_at,
+            message_id=row.message_id,
+            role=row.role,
+            snippet=None if row.snippet is None else _marked(row.snippet),
+            title_highlights=title_highlights(row.title, words),
+        )
+        for row in rows
+    ]
+
+
 @router.get("", dependencies=[Depends(limit_searches)])
 async def search(
     session: CurrentSession,
@@ -132,34 +166,4 @@ async def search(
     q: Annotated[str, Query(max_length=200)],
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> SearchResponse:
-    words = query_words(q)
-    if not words:
-        return SearchResponse(hits=[])
-    rows = (
-        await db.execute(
-            _SEARCH,
-            {
-                "query": _tsquery(words),
-                "user_id": session.user_id,
-                "limit": limit,
-                "headline_options": _HEADLINE_OPTIONS,
-            },
-        )
-    ).all()
-    return SearchResponse(
-        hits=[
-            SearchHit(
-                chat_id=row.id,
-                title=row.title,
-                provider=row.provider,
-                model=row.model,
-                imported_from=row.imported_from,
-                updated_at=row.updated_at,
-                message_id=row.message_id,
-                role=row.role,
-                snippet=None if row.snippet is None else _marked(row.snippet),
-                title_highlights=title_highlights(row.title, words),
-            )
-            for row in rows
-        ]
-    )
+    return SearchResponse(hits=await find(db, session.user_id, q, limit))

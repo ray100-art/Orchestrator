@@ -5,6 +5,8 @@ from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import (
+    BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -18,6 +20,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -227,6 +230,7 @@ class UsageEvent(Base):
         CheckConstraint(_one_of("provider", Provider), name="provider_known"),
         CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="tokens_not_negative"),
         Index("ix_usage_events_user_id_created_at", "user_id", "created_at"),
+        Index("ix_usage_events_agent_id_created_at", "agent_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -234,8 +238,202 @@ class UsageEvent(Base):
     message_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL")
     )
+    # Set for an agent's model calls, so its monthly budget can be counted.
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
     provider: Mapped[str] = mapped_column(Text)
     model: Mapped[str] = mapped_column(Text)
     input_tokens: Mapped[int] = mapped_column(Integer)
     output_tokens: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    # Paused until the person approves or declines tool calls.
+    WAITING = "waiting"
+    DONE = "done"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+
+class StepKind(StrEnum):
+    # What the model said on the way, before using tools.
+    THOUGHT = "thought"
+    TOOL = "tool"
+    ANSWER = "answer"
+
+
+class StepStatus(StrEnum):
+    RUNNING = "running"
+    WAITING = "waiting"
+    DONE = "done"
+    DECLINED = "declined"
+    FAILED = "failed"
+
+
+class ToolServer(_TimestampMixin, Base):
+    """An MCP server a person added. Its tools are listed when it's added or refreshed."""
+
+    __tablename__ = "tool_servers"
+    __table_args__ = (
+        CheckConstraint("char_length(name) BETWEEN 1 AND 60", name="name_length"),
+        CheckConstraint(
+            "(encrypted_token IS NULL) = (wrapped_data_key IS NULL)"
+            " AND (encrypted_token IS NULL) = (master_key_version IS NULL)",
+            name="token_shape",
+        ),
+        Index("ix_tool_servers_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text)
+    # An optional bearer token, held like provider keys: only the vault can read it.
+    encrypted_token: Mapped[bytes | None] = mapped_column(LargeBinary)
+    wrapped_data_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    master_key_version: Mapped[int | None] = mapped_column(Integer)
+    # Tools on this server run only after the person approves each call.
+    ask_first: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The tools last listed: name, description and input schema of each.
+    tools: Mapped[list] = mapped_column(JSONB, default=list)
+    tools_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Agent(_TimestampMixin, Base):
+    __tablename__ = "agents"
+    __table_args__ = (
+        CheckConstraint(_one_of("provider", Provider), name="provider_known"),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 60", name="name_length"),
+        CheckConstraint("monthly_token_budget > 0", name="budget_positive"),
+        Index("ix_agents_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(Text)
+    instructions: Mapped[str] = mapped_column(Text, default="")
+    provider: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    # Input and output tokens together, counted from the start of each calendar month (UTC).
+    monthly_token_budget: Mapped[int] = mapped_column(Integer)
+    # Whether it may use the built-in search over the person's own chats.
+    search_chats: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class AgentToolServer(Base):
+    __tablename__ = "agent_tool_servers"
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True
+    )
+    tool_server_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tool_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class Run(_TimestampMixin, Base):
+    """One task given to an agent. Its execution state is in the agent_checkpoint tables."""
+
+    __tablename__ = "runs"
+    __table_args__ = (
+        CheckConstraint(_one_of("status", RunStatus), name="status_known"),
+        CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="tokens_not_negative"),
+        Index("ix_runs_user_id_created_at", "user_id", "created_at"),
+        Index("ix_runs_agent_id_created_at", "agent_id", "created_at"),
+        Index("ix_runs_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    task: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, default=RunStatus.RUNNING.value)
+    # Why a run failed or stopped early, as a fixed code.
+    error_code: Mapped[str | None] = mapped_column(Text)
+    answer: Mapped[str | None] = mapped_column(Text)
+    # The tool calls waiting for the person, while the status is waiting.
+    pending_approval: Mapped[list | None] = mapped_column(JSONB)
+    model_calls: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    # Seconds spent working, not counting time waiting for approval.
+    seconds_worked: Mapped[int] = mapped_column(Integer, default=0)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RunStep(Base):
+    """A step as the app shows it. ``key`` makes saving the same step twice harmless."""
+
+    __tablename__ = "run_steps"
+    __table_args__ = (
+        CheckConstraint(_one_of("kind", StepKind), name="kind_known"),
+        CheckConstraint(_one_of("status", StepStatus), name="status_known"),
+        UniqueConstraint("run_id", "key", name="uq_run_steps_run_id_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
+    key: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    # For a tool: the arguments sent. For a thought or answer: the text.
+    detail: Mapped[str] = mapped_column(Text, default="")
+    # For a tool: what came back.
+    result: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AgentCheckpoint(Base):
+    """LangGraph checkpoints for a run. The run's ID is LangGraph's thread ID."""
+
+    __tablename__ = "agent_checkpoints"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    checkpoint_ns: Mapped[str] = mapped_column(Text, primary_key=True)
+    checkpoint_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    parent_checkpoint_id: Mapped[str | None] = mapped_column(Text)
+    checkpoint_type: Mapped[str] = mapped_column(Text)
+    checkpoint: Mapped[bytes] = mapped_column(LargeBinary)
+    metadata_type: Mapped[str] = mapped_column(Text)
+    checkpoint_metadata: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class AgentCheckpointBlob(Base):
+    """A channel's value at one version, shared by the checkpoints that hold that version."""
+
+    __tablename__ = "agent_checkpoint_blobs"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    checkpoint_ns: Mapped[str] = mapped_column(Text, primary_key=True)
+    channel: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[str] = mapped_column(Text, primary_key=True)
+    value_type: Mapped[str] = mapped_column(Text)
+    value: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class AgentCheckpointWrite(Base):
+    """Writes made by a step that hadn't finished when the checkpoint was saved."""
+
+    __tablename__ = "agent_checkpoint_writes"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    checkpoint_ns: Mapped[str] = mapped_column(Text, primary_key=True)
+    checkpoint_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    idx: Mapped[int] = mapped_column(Integer, primary_key=True)
+    channel: Mapped[str] = mapped_column(Text)
+    value_type: Mapped[str] = mapped_column(Text)
+    value: Mapped[bytes] = mapped_column(LargeBinary)
+    task_path: Mapped[str] = mapped_column(Text, default="")

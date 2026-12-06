@@ -10,6 +10,8 @@ dependencies = [
     "fastapi",
     "google-auth[requests]",
     "httpx",
+    "langgraph>=1.2.25",
+    "mcp>=2.3.0",
     "pydantic-settings",
     "pyjwt",
     "sqlalchemy[asyncio]",
