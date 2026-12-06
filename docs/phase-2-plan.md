@@ -1,7 +1,7 @@
 # Phase 2 plan: unified chat
 
 Date: 2026-11-11
-Status: approved on 2026-11-11, with both recommended decisions below.
+Status: approved on 2026-11-11, with both recommended decisions below. Steps 1 to 6 are built (2026-12-06). Step 7 needs real test keys on an emulator.
 
 Based on [capability-analysis.md](capability-analysis.md) (build order item 2) and [phase-1-plan.md](phase-1-plan.md).
 
@@ -31,7 +31,7 @@ App ──POST /v1/chats/{id}/messages──▶ Backend ──decrypt key (vault
 
 1. The app sends the message. The backend saves it, loads the conversation path, and decrypts the user's key in the vault module only.
 2. The backend calls the provider with streaming on and forwards each piece of text to the app as a server-sent event.
-3. When the reply ends, the backend saves it with its token counts. If the app disconnects, the backend cancels the provider call and saves what arrived, marked as stopped.
+3. When the reply ends, the backend saves it with its token counts. If the app disconnects, the reply carries on and the app can follow it again. Stopping cancels the provider call and saves what arrived, marked as stopped.
 
 The key never reaches the phone, and replies are never logged.
 
@@ -60,10 +60,10 @@ The key never reaches the phone, and replies are never logged.
 | `POST /v1/chats/{id}/messages/{mid}/regenerate` | Stream a new reply alongside an existing one |
 | `POST /v1/chats/{id}/messages/{mid}/edit` | Send an edited copy of a message and stream its reply |
 | `PUT /v1/chats/{id}/active/{mid}` | Switch to another version |
+| `GET /v1/chats/{id}/replies/{rid}/events?after=N` | Follow a reply again from event N, after a dropped connection |
+| `POST /v1/chats/{id}/replies/{rid}/stop` | Stop a reply and keep its text so far |
 
-Stop is just closing the stream, so it needs no endpoint.
-
-Each event carries a reply ID, so an app that reconnects can fetch the saved result instead of starting again.
+Changed after the phase 2 study (see [reverse-engineering-log.md](reverse-engineering-log.md)): a reply runs in its own task on the server, so it carries on when the phone disconnects. Closing the stream no longer stops it; the stop request does. Every event carries the reply ID and a number, `seq`, so an app that reconnects picks up where it left off. Each message also lists `sibling_ids`, so the app can move between versions.
 
 ## Data
 
