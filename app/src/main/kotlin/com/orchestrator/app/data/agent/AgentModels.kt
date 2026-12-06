@@ -29,10 +29,13 @@ data class AgentInfo(
   val tokensUsedThisMonth: Long,
   val searchChats: Boolean,
   val toolServerIds: List<String>,
+  /** The agents in its team, if it leads one. */
+  val memberIds: List<String> = emptyList(),
 ) {
   val budgetReached: Boolean get() = tokensUsedThisMonth >= monthlyTokenBudget
 
-  fun toDraft() = AgentDraft(name, instructions, provider, model, monthlyTokenBudget, searchChats, toolServerIds)
+  fun toDraft() =
+    AgentDraft(name, instructions, provider, model, monthlyTokenBudget, searchChats, toolServerIds, memberIds)
 }
 
 data class AgentDraft(
@@ -43,6 +46,7 @@ data class AgentDraft(
   val monthlyTokenBudget: Long = DEFAULT_MONTHLY_TOKENS,
   val searchChats: Boolean = false,
   val toolServerIds: List<String> = emptyList(),
+  val memberIds: List<String> = emptyList(),
 ) {
   val canSave: Boolean get() = name.isNotBlank() && model.isNotBlank() && monthlyTokenBudget > 0
 
@@ -78,6 +82,8 @@ data class RunStep(
   val detail: String,
   /** For a tool, what came back. */
   val result: String?,
+  /** For a step that asked a team member, the member's run. */
+  val childRunId: String? = null,
 )
 
 /** A tool call waiting for the person, with exactly what would be sent. */
@@ -99,6 +105,8 @@ data class AgentRun(
   val createdAt: String,
   /** Only filled in for a single run's details. */
   val steps: List<RunStep> = emptyList(),
+  /** For a team member's run, the run of the lead that asked it. */
+  val parentRunId: String? = null,
 )
 
 /** Wording for an agent's codes, falling back to the chat wording for provider codes. */
@@ -125,5 +133,6 @@ fun agentError(code: String?, providerName: String = "The provider"): ChatError 
       ChatError("The server couldn't be reached, or isn't an MCP server. Check the address and token.", canRetry = true)
     "not_waiting" -> ChatError("This run isn't waiting for you any more.", canRetry = false)
     "run_in_progress" -> ChatError("Stop the run before deleting it.", canRetry = false)
+    "part_of_team_run" -> ChatError("This is part of a team's run. Delete the lead's run instead.", canRetry = false)
     else -> ChatError.forCode(code, providerName)
   }

@@ -35,14 +35,16 @@ private fun json(body: String, code: Int = 200) =
 private const val AGENT =
   """{"id":"a1","name":"Researcher","instructions":"Be brief.","provider":"anthropic","model":"claude-x",""" +
     """"monthly_token_budget":1000000,"tokens_used_this_month":42,"search_chats":true,"tool_server_ids":["s1"],""" +
+    """"member_ids":["a2"],""" +
     """"created_at":"2026-12-06T10:00:00Z","updated_at":"2026-12-06T10:00:00Z"}"""
 
 private const val WAITING_RUN =
   """{"id":"r1","agent_id":"a1","agent_name":"Researcher","task":"Email it","status":"waiting","error_code":null,""" +
     """"answer":null,"pending_approval":[{"id":"c1","title":"Helpers: send_email","arguments":"{\n \"to\": \"x\"\n}"}],""" +
     """"model_calls":1,"input_tokens":10,"output_tokens":2,"created_at":"2026-12-06T10:00:00Z",""" +
-    """"updated_at":"2026-12-06T10:00:00Z","finished_at":null,"steps":[{"id":5,"kind":"tool","status":"waiting",""" +
-    """"title":"Helpers: send_email","detail":"{}","result":null,"created_at":"2026-12-06T10:00:00Z"}]}"""
+    """"updated_at":"2026-12-06T10:00:00Z","finished_at":null,"parent_run_id":null,"steps":[{"id":5,"kind":"tool",""" +
+    """"status":"waiting","title":"Helpers: send_email","detail":"{}","result":null,"child_run_id":"r2",""" +
+    """"created_at":"2026-12-06T10:00:00Z"}]}"""
 
 class ApiAgentGatewayTest {
   private lateinit var server: MockWebServer
@@ -68,13 +70,17 @@ class ApiAgentGatewayTest {
     assertEquals(42L, agent.tokensUsedThisMonth)
     assertEquals(listOf("s1"), agent.toolServerIds)
     assertTrue(agent.searchChats)
+    assertEquals(listOf("a2"), agent.memberIds)
     assertEquals("/v1/agents", server.takeRequest().path)
   }
 
   @Test
   fun savingSendsTheWholeAgent() = runBlocking {
     server.enqueue(json(AGENT))
-    gateway.saveAgent("a1", AgentDraft(" Researcher ", "Be brief.", Provider.CLAUDE, "claude-x", 5000, true, listOf("s1")))
+    gateway.saveAgent(
+      "a1",
+      AgentDraft(" Researcher ", "Be brief.", Provider.CLAUDE, "claude-x", 5000, true, listOf("s1"), listOf("a2")),
+    )
     val request = server.takeRequest()
     assertEquals("PATCH", request.method)
     assertEquals("/v1/agents/a1", request.path)
@@ -83,6 +89,7 @@ class ApiAgentGatewayTest {
     assertTrue(body.contains("\"provider\":\"anthropic\""))
     assertTrue(body.contains("\"monthly_token_budget\":5000"))
     assertTrue(body.contains("\"tool_server_ids\":[\"s1\"]"))
+    assertTrue(body.contains("\"member_ids\":[\"a2\"]"))
   }
 
   @Test
@@ -94,6 +101,8 @@ class ApiAgentGatewayTest {
     assertEquals("Helpers: send_email", run.pending.single().title)
     assertEquals(RunStepStatus.WAITING, run.steps.single().status)
     assertEquals(RunStepKind.TOOL, run.steps.single().kind)
+    assertEquals("r2", run.steps.single().childRunId)
+    assertEquals(null, run.parentRunId)
     server.takeRequest()
 
     server.enqueue(json(WAITING_RUN.replace("\"status\":\"waiting\",\"error_code\"", "\"status\":\"running\",\"error_code\"")))
