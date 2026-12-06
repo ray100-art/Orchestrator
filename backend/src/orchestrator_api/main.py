@@ -17,6 +17,7 @@ from orchestrator_api.chats import router as chats_router
 from orchestrator_api.config import Settings
 from orchestrator_api.database import create_engine
 from orchestrator_api.google_auth import GoogleVerifier, create_google_verifier
+from orchestrator_api.imports import router as imports_router
 from orchestrator_api.logging_config import configure_logging
 from orchestrator_api.models_api import ModelCache
 from orchestrator_api.models_api import router as models_router
@@ -25,6 +26,7 @@ from orchestrator_api.provider_keys import router as provider_keys_router
 from orchestrator_api.provider_models import ModelLister, create_model_lister
 from orchestrator_api.provider_streams import ChatStreamer, create_chat_streamer
 from orchestrator_api.rate_limit import RateLimiter
+from orchestrator_api.search import router as search_router
 from orchestrator_api.vault import Vault, parse_master_keys
 
 logger = logging.getLogger(__name__)
@@ -96,10 +98,14 @@ def create_app(
     app.state.model_lister = model_lister or create_model_lister()
     app.state.model_cache = ModelCache()
     app.state.models_rate_limiter = RateLimiter(limit=30, window_seconds=60)
+    app.state.import_rate_limiter = RateLimiter(limit=10, window_seconds=60 * 60)
+    app.state.search_rate_limiter = RateLimiter(limit=60, window_seconds=60)
     app.include_router(auth_router)
     app.include_router(provider_keys_router)
     app.include_router(chats_router)
     app.include_router(models_router)
+    app.include_router(imports_router)
+    app.include_router(search_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_failed(_: Request, error: RequestValidationError) -> JSONResponse:

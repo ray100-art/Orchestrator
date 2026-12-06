@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -83,6 +84,11 @@ class Session(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ImportSource(StrEnum):
+    CHATGPT = "chatgpt"
+    CLAUDE = "claude"
+
+
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"
@@ -132,6 +138,15 @@ class Chat(_TimestampMixin, Base):
             use_alter=True,
         ),
         Index("ix_chats_user_id_updated_at", "user_id", "updated_at"),
+        CheckConstraint(
+            f"imported_from IS NULL OR {_one_of('imported_from', ImportSource)}",
+            name="imported_from_known",
+        ),
+        CheckConstraint("(imported_from IS NULL) = (source_id IS NULL)", name="import_shape"),
+        # Importing the same export again finds the chats it already added.
+        UniqueConstraint(
+            "user_id", "imported_from", "source_id", name="uq_chats_user_id_imported_from_source_id"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -142,6 +157,9 @@ class Chat(_TimestampMixin, Base):
     model: Mapped[str] = mapped_column(Text)
     # The last message of the version being shown. Null until the first message.
     active_message_id: Mapped[uuid.UUID | None] = mapped_column()
+    # Set for chats brought in from another app's export: which app, and its ID for the chat.
+    imported_from: Mapped[str | None] = mapped_column(Text)
+    source_id: Mapped[str | None] = mapped_column(Text)
 
 
 class Message(Base):
@@ -178,6 +196,12 @@ class Message(Base):
             name="tokens_not_negative",
         ),
         Index("ix_messages_chat_id_created_at", "chat_id", "created_at"),
+        # Full-text search. The simple dictionary doesn't stem, so every language works alike.
+        Index(
+            "ix_messages_content_search",
+            text("to_tsvector('simple'::regconfig, content)"),
+            postgresql_using="gin",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
