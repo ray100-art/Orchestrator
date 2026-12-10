@@ -95,3 +95,14 @@ def test_api_docs_are_off_in_production() -> None:
     development = create_app(make_settings(environment="development"), database_check=healthy)
     with TestClient(development) as client:
         assert client.get("/docs").status_code == 200
+
+
+def test_a_hosts_postgres_address_is_turned_into_an_asyncpg_one() -> None:
+    from orchestrator_api.config import asyncpg_url
+
+    neon = "postgresql://u:p@ep-x.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    assert asyncpg_url(neon) == (
+        "postgresql+asyncpg://u:p@ep-x.eu-central-1.aws.neon.tech/neondb?ssl=require"
+    )
+    local = "postgresql+asyncpg://u:p@127.0.0.1:5434/orchestrator"
+    assert asyncpg_url(local) == local

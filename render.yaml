@@ -22,7 +22,7 @@ services:
         value: "10"
       - key: ORCHESTRATOR_ACTIVE_MASTER_KEY_VERSION
         value: "1"
-      # postgresql+asyncpg://USER:PASSWORD@HOST/DB?ssl=require (Neon's direct, unpooled address)
+      # Neon's address as copied, with connection pooling switched off (no -pooler in the host).
       - key: ORCHESTRATOR_DATABASE_URL
         sync: false
       - key: ORCHESTRATOR_MASTER_KEYS

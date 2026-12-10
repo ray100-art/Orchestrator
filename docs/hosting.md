@@ -24,7 +24,7 @@ Entered in the Render dashboard, never committed:
 
 | Variable | Value |
 |---|---|
-| `ORCHESTRATOR_DATABASE_URL` | `postgresql+asyncpg://USER:PASSWORD@HOST/DB?ssl=require` from Neon's direct address |
+| `ORCHESTRATOR_DATABASE_URL` | Neon's address exactly as copied, with **Connection pooling switched off** (the host must not contain `-pooler`). The server converts `postgresql://…?sslmode=require` itself. |
 | `ORCHESTRATOR_MASTER_KEYS` | `1:<key>`. Make the key with `uv run python -m orchestrator_api.vault`. **Keep a copy somewhere safe**: saved API keys can't be read without it. |
 | `ORCHESTRATOR_ACCESS_TOKEN_SECRET` | Another value from the same command |
 | `ORCHESTRATOR_GOOGLE_CLIENT_ID` | The Web client ID from Google Cloud. The server won't start in production without it. |
