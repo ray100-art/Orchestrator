@@ -33,12 +33,11 @@ Migrations run on every start, before the server.
 
 ## Google sign-in
 
-In a Google Cloud project, on the OAuth consent screen and Credentials pages:
+Set up through Firebase project `orchestrator-31ab8` (free Spark plan). The Google Cloud console for this account is in Express mode, whose trial has ended, and it asks for billing before creating sign-in clients. Firebase doesn't, and switching on its Google provider creates the same OAuth clients.
 
-1. A **Web application** client. Its ID goes into `ORCHESTRATOR_GOOGLE_CLIENT_ID` on Render and into the GitHub variable `ORCHESTRATOR_GOOGLE_WEB_CLIENT_ID`.
-2. An **Android** client for package `com.orchestrator.app` with the release key's SHA-1:
-   `58:65:5A:84:FB:57:CD:D8:34:DA:C7:4F:A0:AE:5A:6F:8A:86:DF:BB`
-3. For debug builds, a second Android client with the debug key's SHA-1 from `%USERPROFILE%\.android\debug.keystore`.
+- **Web client ID** (not secret): `758531587110-5h4cqhapnb3pc50095pr9tlg69lfo1tr.apps.googleusercontent.com`. It is `ORCHESTRATOR_GOOGLE_CLIENT_ID` on Render and the GitHub variable `ORCHESTRATOR_GOOGLE_WEB_CLIENT_ID`.
+- **Android app** `com.orchestrator.app` with the release key's SHA-1 `58:65:5A:84:FB:57:CD:D8:34:DA:C7:4F:A0:AE:5A:6F:8A:86:DF:BB`, under Project settings > Your apps. Add the debug key's SHA-1 there too to sign in from debug builds.
+- The app doesn't use the Firebase SDK or `google-services.json`: it signs in with Credential Manager and sends the Google ID token to the API, which checks it against the Web client ID.
 
 ## Releasing the app
 
