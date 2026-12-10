@@ -1,0 +1,84 @@
+# Pull requests: unit tests and an unsigned release build, as a check.
+# A tag such as v1.0.0: the same, signed, published as a GitHub release at a link that always points
+# to the newest one:
+# https://github.com/ray100-art/Orchestrator/releases/latest/download/Orchestrator.apk
+name: Android release
+
+on:
+  pull_request:
+    paths: ["app/**", "gradle/**", "*.gradle.kts", "gradle.properties", ".github/workflows/android-release.yml"]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build an unsigned release, as a check
+        if: github.event_name == 'pull_request'
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Restore the signing key
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ORCHESTRATOR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::The ORCHESTRATOR_KEYSTORE_BASE64 secret isn't set"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+
+      - name: Build the release APK
+        if: github.event_name != 'pull_request'
+        env:
+          ORCHESTRATOR_KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          ORCHESTRATOR_KEYSTORE_PASSWORD: ${{ secrets.ORCHESTRATOR_KEYSTORE_PASSWORD }}
+          ORCHESTRATOR_KEY_PASSWORD: ${{ secrets.ORCHESTRATOR_KEY_PASSWORD }}
+          ORCHESTRATOR_KEY_ALIAS: orchestrator
+          ORCHESTRATOR_GOOGLE_WEB_CLIENT_ID: ${{ vars.ORCHESTRATOR_GOOGLE_WEB_CLIENT_ID }}
+          ORCHESTRATOR_API_BASE_URL: ${{ vars.ORCHESTRATOR_API_BASE_URL }}
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk Orchestrator.apk
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$apksigner" verify --print-certs Orchestrator.apk | grep -i "sha-256"
+
+      - name: Keep the APK with this run
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Orchestrator-apk
+          path: Orchestrator.apk
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Orchestrator.apk --clobber
+          else
+            gh release create "$TAG" Orchestrator.apk --title "Orchestrator $TAG" \
+              --notes "Install Orchestrator.apk on an Android phone (Android 7 or newer)."
+          fi

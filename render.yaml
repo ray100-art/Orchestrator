@@ -1,0 +1,33 @@
+# Render Blueprint for the API. Secrets are marked sync: false, so Render asks for them and they
+# never live in this file.
+services:
+  - type: web
+    name: orchestrator-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ORCHESTRATOR_ENVIRONMENT
+        value: production
+      # Render's edge puts the caller's address here. Without it every caller looks the same.
+      - key: ORCHESTRATOR_CLIENT_IP_HEADER
+        value: True-Client-IP
+      # The free plan has 512 MB of memory, and parsing an export needs several times its size.
+      - key: ORCHESTRATOR_MAX_IMPORT_MEGABYTES
+        value: "10"
+      - key: ORCHESTRATOR_ACTIVE_MASTER_KEY_VERSION
+        value: "1"
+      # postgresql+asyncpg://USER:PASSWORD@HOST/DB?ssl=require (Neon's direct, unpooled address)
+      - key: ORCHESTRATOR_DATABASE_URL
+        sync: false
+      - key: ORCHESTRATOR_MASTER_KEYS
+        sync: false
+      - key: ORCHESTRATOR_ACCESS_TOKEN_SECRET
+        sync: false
+      - key: ORCHESTRATOR_GOOGLE_CLIENT_ID
+        sync: false

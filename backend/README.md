@@ -36,3 +36,7 @@ uv run ruff check .
 ```
 
 Database tests use a separate `orchestrator_test` database, which they delete and recreate on each run. They need the Docker database running, and they're skipped if no database is configured.
+
+## Hosting
+
+The API runs on Render from `Dockerfile` and the repository's `render.yaml`. See [docs/hosting.md](../docs/hosting.md).
