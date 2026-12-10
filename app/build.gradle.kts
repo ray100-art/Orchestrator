@@ -23,7 +23,7 @@ val releaseApiBaseUrl =
   setting(
     "orchestrator.apiBaseUrl",
     "ORCHESTRATOR_API_BASE_URL",
-    "https://orchestrator-api.onrender.com/",
+    "https://orchestrator-api-nca1.onrender.com/",
   )
 
 // The release signing key. Never in the repository: kept outside it and in GitHub secrets.

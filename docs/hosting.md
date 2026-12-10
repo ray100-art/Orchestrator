@@ -6,7 +6,7 @@ Orchestrator is hosted on free plans:
 
 | Part | Where | Notes |
 |---|---|---|
-| API | Render free web service `orchestrator-api`, Docker, Frankfurt | From [render.yaml](../render.yaml). Sleeps after 15 minutes without requests and takes about a minute to wake. |
+| API | Render free web service `orchestrator-api` at https://orchestrator-api-nca1.onrender.com, Docker, Frankfurt | From [render.yaml](../render.yaml). Sleeps after 15 minutes without requests and takes about a minute to wake. |
 | Database | Neon free Postgres | Use the **direct** (unpooled) address. asyncpg's prepared statements don't work through Neon's pooler. |
 | Android app | GitHub release, built by [android-release.yml](../.github/workflows/android-release.yml) | Always-current link: `https://github.com/ray100-art/Orchestrator/releases/latest/download/Orchestrator.apk` |
 
@@ -48,7 +48,7 @@ The release signing key is kept outside the repository and in the repository's A
 | `ORCHESTRATOR_KEYSTORE_BASE64` | The keystore file, base64 |
 | `ORCHESTRATOR_KEYSTORE_PASSWORD`, `ORCHESTRATOR_KEY_PASSWORD` | Its password |
 
-Repository variables: `ORCHESTRATOR_GOOGLE_WEB_CLIENT_ID`, and `ORCHESTRATOR_API_BASE_URL` if the API isn't at `https://orchestrator-api.onrender.com/`.
+Repository variables: `ORCHESTRATOR_GOOGLE_WEB_CLIENT_ID`, and `ORCHESTRATOR_API_BASE_URL` if the API isn't at `https://orchestrator-api-nca1.onrender.com/`.
 
 Release certificate SHA-256: `E2:36:10:77:AA:5A:4C:5F:FC:8D:74:B6:B2:E2:50:88:7F:33:C7:B2:EE:03:B6:D9:FB:FC:F4:6F:B9:CC:E0:82`
 
