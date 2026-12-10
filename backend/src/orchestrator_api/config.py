@@ -27,6 +27,9 @@ class Settings(DatabaseSettings):
     access_token_secret: SecretStr
     # Google sign-in stays switched off until this is set. Production requires it.
     google_client_id: str | None = None
+    # The header a trusted proxy puts the caller's address in, such as True-Client-IP on Render.
+    # Leave unset when the server isn't behind such a proxy: callers could then fake it.
+    client_ip_header: str | None = None
 
     @model_validator(mode="after")
     def _check_auth_settings(self) -> Self:

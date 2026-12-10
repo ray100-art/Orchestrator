@@ -42,7 +42,7 @@ data class ChatError(
         "message_id_in_use" -> ChatError("This message couldn't be sent. Try again.", canRetry = true)
         "too_fast" -> ChatError("You're sending messages very quickly. Wait a moment, then try again.", canRetry = true)
         "export_too_large" ->
-          ChatError("This export is larger than 100 MB, so it can't be imported.", canRetry = false)
+          ChatError("This export is too large for the server to import.", canRetry = false)
         "not_an_export" ->
           ChatError(
             "This file isn't a chat export from that app. Choose the zip file from its data export email.",

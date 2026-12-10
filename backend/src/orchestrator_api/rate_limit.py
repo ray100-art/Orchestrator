@@ -1,7 +1,7 @@
 """Simple request limits, held in memory.
 
 Limits apply per server process and reset on restart. Hosting with several processes will need a
-shared store, and hosting behind a proxy must pass the real client address to the server.
+shared store. Behind a proxy, set ``ORCHESTRATOR_CLIENT_IP_HEADER`` so callers are told apart.
 """
 
 import math
@@ -55,6 +55,15 @@ def enforce(limiter: RateLimiter, key: str) -> None:
         )
 
 
+def client_address(request: Request) -> str:
+    """The caller's address. Behind a proxy, from the header the proxy sets, if one is set up."""
+    header = getattr(request.app.state, "client_ip_header", None)
+    if header:
+        forwarded = request.headers.get(header, "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else "unknown"
+
+
 def limit_auth_attempts(request: Request) -> None:
-    address = request.client.host if request.client else "unknown"
-    enforce(request.app.state.auth_rate_limiter, address)
+    enforce(request.app.state.auth_rate_limiter, client_address(request))

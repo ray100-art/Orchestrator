@@ -51,3 +51,9 @@ def test_formatter_removes_secrets_from_tracebacks() -> None:
     output = RedactingJsonFormatter().format(record)
     assert "MARKER" not in output
     assert "ValueError" in json.loads(output)["exception"]
+
+
+def test_webhook_secret_is_removed_from_request_paths() -> None:
+    result = redact('"POST /v1/hooks/MARKER_abc-123 HTTP/1.1" 202')
+    assert "MARKER" not in result
+    assert "/v1/hooks/[REDACTED] HTTP/1.1" in result
