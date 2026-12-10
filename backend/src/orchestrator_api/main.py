@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from orchestrator_api.agent_models import ModelCaller, create_model_caller
 from orchestrator_api.agent_runs import AgentRunner
-from orchestrator_api.agent_tools import ToolConnector, connect_mcp
+from orchestrator_api.agent_tools import ToolConnector, connect_mcp, connect_public_mcp
 from orchestrator_api.agents_api import (
     agents_router,
     approvals_router,
@@ -116,6 +116,7 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.environment = settings.environment
     app.state.access_token_secret = settings.access_token_secret.get_secret_value()
+    app.state.client_ip_header = settings.client_ip_header
     if google_verifier is None and settings.google_client_id:
         google_verifier = create_google_verifier(settings.google_client_id)
     app.state.google_verifier = google_verifier
@@ -131,7 +132,11 @@ def create_app(
     app.state.import_rate_limiter = RateLimiter(limit=10, window_seconds=60 * 60)
     app.state.search_rate_limiter = RateLimiter(limit=60, window_seconds=60)
     app.state.model_caller = model_caller or create_model_caller()
-    app.state.tool_connector = tool_connector or connect_mcp
+    # In production every connection, not only adding a server, must lead to a public address:
+    # a name can be pointed somewhere else after the server was added.
+    app.state.tool_connector = tool_connector or (
+        connect_public_mcp if is_production else connect_mcp
+    )
     app.state.agent_runner = agent_runner
     app.state.agent_rate_limiter = RateLimiter(limit=30, window_seconds=60)
     app.state.webhook_rate_limiter = RateLimiter(limit=10, window_seconds=60)

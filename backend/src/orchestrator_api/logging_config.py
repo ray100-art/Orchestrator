@@ -18,6 +18,8 @@ _SECRET_PATTERNS = (
     # Our refresh tokens.
     re.compile(r"ort_[A-Za-z0-9_\-.]+"),
     re.compile(r"(?i)(postgres(?:ql)?(?:\+\w+)?://[^:/\s]+:)[^@\s]+(@)"),
+    # Webhook addresses: anyone who has one can start the automation.
+    re.compile(r"(/v1/hooks/)[^\s/?\"']+()"),
 )
 
 

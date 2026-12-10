@@ -98,7 +98,9 @@ internal fun createClients(baseUrl: String, tokens: TokenStore): ApiClients {
   val base =
     OkHttpClient.Builder()
       .connectTimeout(10, TimeUnit.SECONDS)
-      .readTimeout(30, TimeUnit.SECONDS) // Saving a key waits for the provider to answer.
+      // Saving a key waits for the provider to answer, and a free hosted server that has gone to
+      // sleep takes about a minute to wake before it answers anything.
+      .readTimeout(90, TimeUnit.SECONDS)
       .writeTimeout(30, TimeUnit.SECONDS)
       .build()
   val client =

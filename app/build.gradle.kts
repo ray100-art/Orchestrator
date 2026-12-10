@@ -6,11 +6,28 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
-// The Web client ID from Google Cloud. Not secret, but set per developer until step 4 is finished.
-val googleWebClientId: String =
-  Properties()
-    .apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
-    .getProperty("orchestrator.googleWebClientId", "")
+val localProperties =
+  Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+  }
+
+/** A build setting from local.properties, or from an environment variable on a build server. */
+fun setting(property: String, environment: String, default: String = ""): String =
+  localProperties.getProperty(property) ?: System.getenv(environment) ?: default
+
+// The Web client ID from Google Cloud. Not secret.
+val googleWebClientId = setting("orchestrator.googleWebClientId", "ORCHESTRATOR_GOOGLE_WEB_CLIENT_ID")
+
+// Where release builds find the hosted API.
+val releaseApiBaseUrl =
+  setting(
+    "orchestrator.apiBaseUrl",
+    "ORCHESTRATOR_API_BASE_URL",
+    "https://orchestrator-api.onrender.com/",
+  )
+
+// The release signing key. Never in the repository: kept outside it and in GitHub secrets.
+val releaseKeystore = setting("orchestrator.keystoreFile", "ORCHESTRATOR_KEYSTORE_FILE")
 
 android {
   namespace = "com.orchestrator.app"
@@ -20,8 +37,19 @@ android {
     minSdk = 24
     targetSdk = 37
     versionCode = 1
-    versionName = "1.0"
+    versionName = "1.0.0"
     buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
+  }
+
+  signingConfigs {
+    if (releaseKeystore.isNotEmpty()) {
+      create("release") {
+        storeFile = file(releaseKeystore)
+        storePassword = setting("orchestrator.keystorePassword", "ORCHESTRATOR_KEYSTORE_PASSWORD")
+        keyAlias = setting("orchestrator.keyAlias", "ORCHESTRATOR_KEY_ALIAS", "orchestrator")
+        keyPassword = setting("orchestrator.keyPassword", "ORCHESTRATOR_KEY_PASSWORD")
+      }
+    }
   }
 
   buildTypes {
@@ -30,8 +58,8 @@ android {
       buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8000/\"")
     }
     release {
-      // No hosting has been chosen yet, so release builds can't reach a server.
-      buildConfigField("String", "API_BASE_URL", "\"https://api.orchestrator.invalid/\"")
+      buildConfigField("String", "API_BASE_URL", "\"$releaseApiBaseUrl\"")
+      signingConfigs.findByName("release")?.let { signingConfig = it }
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }

@@ -171,6 +171,14 @@ async def connect_mcp(access: ServerAccess) -> AsyncIterator[ToolSession]:
         yield _McpSession(client)
 
 
+@asynccontextmanager
+async def connect_public_mcp(access: ServerAccess) -> AsyncIterator[ToolSession]:
+    """Like connect_mcp, but refuses an address that now leads to a private network."""
+    await check_resolves_publicly(access.url)
+    async with connect_mcp(access) as session:
+        yield session
+
+
 async def list_server_tools(connector: ToolConnector, access: ServerAccess) -> list[ToolSpec]:
     try:
         async with connector(access) as session:

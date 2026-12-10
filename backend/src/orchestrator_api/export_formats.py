@@ -9,14 +9,17 @@ knowledge on 2026-12-06 and need checking against real exports (see docs/phase-3
 
 import io
 import json
+import os
 import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-MAX_UNPACKED_BYTES = 300 * 1024 * 1024
+# Parsing holds the whole file in memory several times over, so small hosts set a lower limit.
+_MAX_IMPORT_MEGABYTES = int(os.environ.get("ORCHESTRATOR_MAX_IMPORT_MEGABYTES", "100"))
+MAX_UPLOAD_BYTES = _MAX_IMPORT_MEGABYTES * 1024 * 1024
+MAX_UNPACKED_BYTES = 3 * MAX_UPLOAD_BYTES
 MAX_IMPORTED_MESSAGE_CHARACTERS = 100_000
 MAX_TITLE_CHARACTERS = 200
 _CONVERSATIONS_FILE = "conversations.json"
