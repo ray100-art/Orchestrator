@@ -28,6 +28,12 @@ class Provider(StrEnum):
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
     OPENAI = "openai"
+    # These speak OpenAI's Chat Completions format. See compatible_providers.py.
+    GROQ = "groq"
+    OPENROUTER = "openrouter"
+    DEEPSEEK = "deepseek"
+    MISTRAL = "mistral"
+    XAI = "xai"
 
 
 class ProviderKeyStatus(StrEnum):

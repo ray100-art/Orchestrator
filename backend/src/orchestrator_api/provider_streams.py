@@ -1,4 +1,4 @@
-"""Streams a chat reply from Anthropic, OpenAI or Google behind one interface.
+"""Streams a chat reply from any supported provider behind one interface.
 
 Each adapter sends the conversation with streaming on and turns the provider's server-sent events
 into text pieces and one closing event. Problems become a ProviderError with a fixed code, so the
@@ -8,6 +8,7 @@ Checked against provider docs on 2026-11-16:
 - Anthropic: platform.claude.com/docs/en/build-with-claude/streaming and /api/errors
 - OpenAI: developers.openai.com/api/docs/guides/streaming-responses and the Responses API reference
 - Google: aistudio.google.com/api-reference/generate-content
+- OpenAI-compatible providers: see compatible_providers.py (Chat Completions streaming)
 """
 
 import json
@@ -19,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from orchestrator_api.compatible_providers import COMPATIBLE_APIS, CompatibleApi
 from orchestrator_api.models import Provider
 
 logger = logging.getLogger(__name__)
@@ -388,6 +390,8 @@ def _google_request(api_key: str, request: ChatRequest) -> tuple[str, dict[str, 
     if request.system:
         body["systemInstruction"] = {"parts": [{"text": request.system}]}
     # The model name goes into the path, so only plain model names are accepted.
+    if not is_path_safe_model_name(request.model):
+        raise ProviderError(ProviderErrorCode.REQUEST_REJECTED)
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
         f"{request.model}:streamGenerateContent?alt=sse"
@@ -440,6 +444,84 @@ async def _google_events(events: AsyncIterator[_Event]) -> AsyncIterator[StreamE
     raise ProviderError(ProviderErrorCode.NETWORK_ERROR)
 
 
+# ----- OpenAI-compatible (Groq, OpenRouter, DeepSeek, Mistral, xAI) -----
+
+_COMPATIBLE_FINISH = {
+    "length": FinishReason.LENGTH,
+    "content_filter": FinishReason.BLOCKED,
+}
+
+
+def compatible_error(error: object) -> ProviderErrorCode:
+    """The code for an error object sent inside a reply, as OpenRouter and others do."""
+    if not isinstance(error, dict):
+        return ProviderErrorCode.PROVIDER_ERROR
+    code = error.get("code")
+    if isinstance(code, int) and not isinstance(code, bool):
+        return _code_for_status(code, str(error.get("message") or ""))
+    message = error.get("message")
+    if isinstance(message, str) and _says_too_long(message):
+        return ProviderErrorCode.CHAT_TOO_LONG
+    if isinstance(code, str):
+        return _OPENAI_ERROR_CODES.get(code, ProviderErrorCode.PROVIDER_ERROR)
+    return ProviderErrorCode.PROVIDER_ERROR
+
+
+def compatible_usage(usage: object) -> Usage:
+    if not isinstance(usage, dict):
+        return Usage()
+    return Usage(_int(usage.get("prompt_tokens")), _int(usage.get("completion_tokens")))
+
+
+def _compatible_request(api: CompatibleApi):
+    def build(api_key: str, request: ChatRequest) -> tuple[str, dict[str, str], dict]:
+        messages: list[dict[str, Any]] = []
+        if request.system:
+            messages.append({"role": "system", "content": request.system})
+        messages += [{"role": turn.role.value, "content": turn.text} for turn in request.turns]
+        body: dict[str, Any] = {
+            "model": request.model,
+            "messages": messages,
+            "max_tokens": request.max_output_tokens,
+            "stream": True,
+        }
+        if api.asks_for_stream_usage:
+            body["stream_options"] = {"include_usage": True}
+        return f"{api.base_url}/chat/completions", {"Authorization": f"Bearer {api_key}"}, body
+
+    return build
+
+
+async def _compatible_events(events: AsyncIterator[_Event]) -> AsyncIterator[StreamEvent]:
+    reason: FinishReason | None = None
+    usage = Usage()
+    async for event in events:
+        if event.data.strip() == "[DONE]":
+            break
+        payload = _parse(event)
+        if "error" in payload:
+            raise ProviderError(compatible_error(payload.get("error")))
+        if payload.get("usage"):
+            # Sent with the last piece, or in a piece of its own after it.
+            usage = compatible_usage(payload.get("usage"))
+        choices = payload.get("choices") or []
+        choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+        delta = choice.get("delta") or {}
+        # Reasoning comes in other fields and isn't shown in chat.
+        content = delta.get("content") if isinstance(delta, dict) else None
+        if isinstance(content, str) and content:
+            yield TextPiece(content)
+        finish = choice.get("finish_reason")
+        if isinstance(finish, str) and finish:
+            if finish == "error":
+                raise ProviderError(ProviderErrorCode.PROVIDER_ERROR)
+            reason = _COMPATIBLE_FINISH.get(finish, FinishReason.COMPLETE)
+    if reason is None:
+        # The connection ended before the provider said the reply was finished.
+        raise ProviderError(ProviderErrorCode.NETWORK_ERROR)
+    yield ReplyEnd(reason, usage)
+
+
 # ----- Shared -----
 
 
@@ -454,12 +536,32 @@ _ADAPTERS = {
     Provider.ANTHROPIC: _Adapter(_anthropic_request, _code_for_status, _anthropic_events),
     Provider.OPENAI: _Adapter(_openai_request, _openai_status_code, _openai_events),
     Provider.GOOGLE: _Adapter(_google_request, _google_status_code, _google_events),
+    **{
+        provider: _Adapter(_compatible_request(api), _openai_status_code, _compatible_events)
+        for provider, api in COMPATIBLE_APIS.items()
+    },
 }
 
 _MAX_ERROR_BODY_BYTES = 16_384
 
 
-def _is_plain_model_name(model: str) -> bool:
+def is_model_name(model: str) -> bool:
+    """A model name chats, agents and imports accept.
+
+    OpenRouter and Groq name models like ``meta-llama/llama-3.3-70b-instruct:free``, so slashes
+    and colons are allowed, but nothing that could step out of a path.
+    """
+    return (
+        0 < len(model) <= 200
+        and all(c.isalnum() or c in "-._/:" for c in model)
+        and not model.startswith(("/", "."))
+        and ".." not in model
+        and "//" not in model
+    )
+
+
+def is_path_safe_model_name(model: str) -> bool:
+    """The stricter rule for Google, which puts the model name into the request's path."""
     return 0 < len(model) <= 200 and all(c.isalnum() or c in "-._" for c in model)
 
 
@@ -467,7 +569,7 @@ def create_chat_streamer(transport: httpx.AsyncBaseTransport | None = None) -> C
     async def stream(
         provider: Provider, api_key: str, request: ChatRequest
     ) -> AsyncIterator[StreamEvent]:
-        if not _is_plain_model_name(request.model) or not request.turns:
+        if not is_model_name(request.model) or not request.turns:
             raise ProviderError(ProviderErrorCode.REQUEST_REJECTED)
         adapter = _ADAPTERS[provider]
         url, headers, body = adapter.build(api_key, request)

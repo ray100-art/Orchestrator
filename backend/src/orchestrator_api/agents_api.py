@@ -38,6 +38,7 @@ from orchestrator_api.models import (
     StepStatus,
     ToolServer,
 )
+from orchestrator_api.provider_streams import is_model_name
 from orchestrator_api.rate_limit import enforce
 from orchestrator_api.vault import EncryptedSecret, SecretContext
 
@@ -94,7 +95,7 @@ def _name(value: str) -> str:
 
 
 def _model(value: str) -> str:
-    if not 0 < len(value) <= 200 or not all(c.isalnum() or c in "-._" for c in value):
+    if not is_model_name(value):
         raise ValueError("Model name is not valid")
     return value
 

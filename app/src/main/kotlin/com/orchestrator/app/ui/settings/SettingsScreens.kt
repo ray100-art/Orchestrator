@@ -473,6 +473,7 @@ fun AddKeyScreen(provider: Provider, preview: Boolean, controller: AccountContro
           )
         }
       }
+      Text(provider.keyHelp, style = MaterialTheme.typography.bodyMedium)
 
       if (unchecked) {
         InlineMessage(

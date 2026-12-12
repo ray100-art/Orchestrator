@@ -59,6 +59,7 @@ from orchestrator_api.provider_streams import (
     ReplyEnd,
     Role,
     TextPiece,
+    is_model_name,
 )
 from orchestrator_api.rate_limit import enforce
 from orchestrator_api.vault import EncryptedSecret, SecretContext
@@ -130,7 +131,7 @@ def _check_no_nul(value: str) -> str:
 
 def _check_model(value: str) -> str:
     # The same rule the provider adapters apply, so a bad name fails here, not mid-chat.
-    if not 0 < len(value) <= 200 or not all(c.isalnum() or c in "-._" for c in value):
+    if not is_model_name(value):
         raise ValueError("Model name is not valid")
     return value
 

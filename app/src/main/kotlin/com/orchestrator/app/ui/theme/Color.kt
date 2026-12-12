@@ -72,4 +72,9 @@ val Provider.color: Color
       Provider.CLAUDE -> Color(0xFFB4532F)
       Provider.CHATGPT -> Color(0xFF0B7F63)
       Provider.GEMINI -> Color(0xFF2F6FDB)
+      Provider.GROQ -> Color(0xFFC4401F)
+      Provider.OPENROUTER -> Color(0xFF5B4FC4)
+      Provider.DEEPSEEK -> Color(0xFF3355C9)
+      Provider.MISTRAL -> Color(0xFFB85A00)
+      Provider.XAI -> Color(0xFF2B2B2B)
     }

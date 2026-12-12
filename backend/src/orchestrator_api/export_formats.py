@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from orchestrator_api.provider_streams import is_model_name
+
 # Parsing holds the whole file in memory several times over, so small hosts set a lower limit.
 _MAX_IMPORT_MEGABYTES = int(os.environ.get("ORCHESTRATOR_MAX_IMPORT_MEGABYTES", "100"))
 MAX_UPLOAD_BYTES = _MAX_IMPORT_MEGABYTES * 1024 * 1024
@@ -148,11 +150,7 @@ def _short_id(value: object) -> str | None:
 
 def _model_name(value: object) -> str | None:
     """A model name, if it's one the chat API would accept too."""
-    if (
-        isinstance(value, str)
-        and 0 < len(value) <= 200
-        and all(c.isalnum() or c in "-._" for c in value)
-    ):
+    if isinstance(value, str) and is_model_name(value):
         return value
     return None
 

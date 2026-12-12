@@ -207,4 +207,9 @@ def test_defaults_are_the_mid_priced_models() -> None:
         Provider.ANTHROPIC: "claude-sonnet-5-5",
         Provider.OPENAI: "gpt-6.1-sol",
         Provider.GOOGLE: "gemini-3.6-flash",
+        Provider.GROQ: "openai/gpt-oss-120b",
+        Provider.OPENROUTER: "openai/gpt-oss-120b:free",
+        Provider.DEEPSEEK: "deepseek-chat",
+        Provider.MISTRAL: "mistral-small-latest",
+        Provider.XAI: "grok-4",
     }

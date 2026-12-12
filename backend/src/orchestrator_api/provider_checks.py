@@ -4,6 +4,7 @@ Checked against provider docs on 2026-11-04:
 - Anthropic: platform.claude.com/docs/en/api/models/list and /api/errors
 - OpenAI: developers.openai.com/api/docs/guides/error-codes
 - Google: aistudio.google.com/api-reference/models/list-models and /docs/api-errors
+- OpenAI-compatible providers: see compatible_providers.py, checked on 2026-12-12
 """
 
 import logging
@@ -13,6 +14,7 @@ from enum import StrEnum
 
 import httpx
 
+from orchestrator_api.compatible_providers import COMPATIBLE_APIS
 from orchestrator_api.models import Provider
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,16 @@ _CHECKS = {
         headers=lambda key: {"x-goog-api-key": key},
         is_rejected=_rejected_by_google,
     ),
+    **{
+        provider: _Check(
+            url=api.key_check_url,
+            headers=lambda key: {"Authorization": f"Bearer {key}"},
+            # Only 401 clearly means the key is wrong. 402 and 429 can be a real key with no
+            # credit or over its free limit.
+            is_rejected=lambda response: response.status_code == 401,
+        )
+        for provider, api in COMPATIBLE_APIS.items()
+    },
 }
 
 

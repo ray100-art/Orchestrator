@@ -3,6 +3,7 @@ package com.orchestrator.app.ui.agents
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -392,7 +393,8 @@ fun EditAgentScreen(
       }
       item { Text("Provider", style = MaterialTheme.typography.titleSmall) }
       item {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Wraps onto more lines, since the providers don't fit on one.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Provider.entries.forEach { option ->
             FilterChip(
               selected = provider == option,

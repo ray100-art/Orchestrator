@@ -123,7 +123,9 @@ def test_lists_models_for_each_saved_key(client: TestClient, lister: FakeLister)
     save(client, headers, "openai")
 
     result = providers(client, headers)
-    assert list(result) == ["anthropic", "google", "openai"]
+    # Every provider is listed, with or without a key.
+    assert list(result) == [provider.value for provider in Provider]
+    assert result["groq"]["status"] == "key_missing"
     assert result["anthropic"] == {
         "provider": "anthropic",
         "status": "ok",

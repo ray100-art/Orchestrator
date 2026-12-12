@@ -64,6 +64,11 @@ internal val Provider.apiName: String
       Provider.CLAUDE -> "anthropic"
       Provider.CHATGPT -> "openai"
       Provider.GEMINI -> "google"
+      Provider.GROQ -> "groq"
+      Provider.OPENROUTER -> "openrouter"
+      Provider.DEEPSEEK -> "deepseek"
+      Provider.MISTRAL -> "mistral"
+      Provider.XAI -> "xai"
     }
 
 internal fun providerFromApi(name: String): Provider? = Provider.entries.firstOrNull { it.apiName == name }

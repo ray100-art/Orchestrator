@@ -241,5 +241,7 @@ private fun sampleReply(provider: Provider, prompt: String): String {
       "This is a sample answer, not from ChatGPT. Once chat is connected, your question about “$topic” would go to ChatGPT using your own API key."
     Provider.GEMINI ->
       "This is a sample answer, not from Gemini. In the finished app, Gemini would reply to “$topic” here, and the cost would appear underneath."
+    else ->
+      "This is a sample answer, not from ${provider.label}. With your key added, ${provider.label} would answer “$topic” here."
   }
 }

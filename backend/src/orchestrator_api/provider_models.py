@@ -4,6 +4,7 @@ Checked against provider docs on 2026-11-16:
 - Anthropic: platform.claude.com/docs/en/about-claude/models/overview and /api/models/list
 - OpenAI: developers.openai.com/api/docs/models
 - Google: aistudio.google.com/docs/models and /api-reference/models/list-models
+- OpenAI-compatible providers: see compatible_providers.py, checked on 2026-12-12
 """
 
 import logging
@@ -13,8 +14,9 @@ from typing import Any
 
 import httpx
 
+from orchestrator_api.compatible_providers import COMPATIBLE_APIS, CompatibleApi
 from orchestrator_api.models import Provider
-from orchestrator_api.provider_streams import ProviderError, ProviderErrorCode
+from orchestrator_api.provider_streams import ProviderError, ProviderErrorCode, is_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,13 @@ DEFAULT_MODELS = {
     Provider.ANTHROPIC: "claude-sonnet-5-5",
     Provider.OPENAI: "gpt-6.1-sol",
     Provider.GOOGLE: "gemini-3.6-flash",
+    # Free or low-cost choices, decided on 2026-12-12. OpenRouter lists free models first, so
+    # its first model is a free one when the preferred one isn't offered.
+    Provider.GROQ: "openai/gpt-oss-120b",
+    Provider.OPENROUTER: "openai/gpt-oss-120b:free",
+    Provider.DEEPSEEK: "deepseek-chat",
+    Provider.MISTRAL: "mistral-small-latest",
+    Provider.XAI: "grok-4",
 }
 
 # OpenAI lists every model, including ones that can't chat. Their IDs give them away.
@@ -48,6 +57,24 @@ _NOT_CHAT_WORDS = (
 )
 
 
+# Words in the IDs of models that can't chat, on the OpenAI-compatible providers. Unlike OpenAI's
+# list, "instruct" stays allowed: there it marks chat-tuned open models.
+_COMPATIBLE_NOT_CHAT_WORDS = (
+    "audio",
+    "embed",
+    "guard",
+    "image",
+    "imagine",
+    "moderation",
+    "ocr",
+    "realtime",
+    "transcribe",
+    "tts",
+    "video",
+    "whisper",
+)
+
+
 @dataclass(frozen=True)
 class ModelInfo:
     id: str
@@ -55,11 +82,6 @@ class ModelInfo:
 
 
 ModelLister = Callable[[Provider, str], Awaitable[list[ModelInfo]]]
-
-
-def _is_plain_model_name(model: str) -> bool:
-    # The same rule chats apply, so every listed model can actually be chosen.
-    return 0 < len(model) <= 200 and all(c.isalnum() or c in "-._" for c in model)
 
 
 def _text(value: object, fallback: str) -> str:
@@ -177,10 +199,53 @@ async def _list_google(client: httpx.AsyncClient, api_key: str) -> list[ModelInf
     return found
 
 
+def _can_chat(item: dict[str, Any]) -> bool:
+    model_id = item["id"].lower()
+    if any(word in model_id for word in _COMPATIBLE_NOT_CHAT_WORDS):
+        return False
+    # Mistral says what each model can do.
+    capabilities = item.get("capabilities")
+    if isinstance(capabilities, dict) and capabilities.get("completion_chat") is False:
+        return False
+    # OpenRouter says what each model returns.
+    architecture = item.get("architecture")
+    if isinstance(architecture, dict):
+        outputs = architecture.get("output_modalities")
+        if isinstance(outputs, list) and "text" not in outputs:
+            return False
+    # Groq marks models that are switched off.
+    return item.get("active") is not False
+
+
+def _compatible_lister(provider: Provider, api: CompatibleApi):
+    async def list_models(client: httpx.AsyncClient, api_key: str) -> list[ModelInfo]:
+        body = await _get(
+            client, provider, f"{api.base_url}/models", {"Authorization": f"Bearer {api_key}"}, {}
+        )
+        items = [
+            item
+            for item in body.get("data") or []
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and _can_chat(item)
+        ]
+
+        def order(item: dict[str, Any]) -> tuple[bool, int]:
+            created = item.get("created") if isinstance(item.get("created"), int) else 0
+            # Free models first, which matters on OpenRouter, then newest first.
+            return (not item["id"].endswith(":free"), -created)
+
+        return [
+            ModelInfo(item["id"], _text(item.get("name"), item["id"]))
+            for item in sorted(items, key=order)
+        ]
+
+    return list_models
+
+
 _LISTERS = {
     Provider.ANTHROPIC: _list_anthropic,
     Provider.OPENAI: _list_openai,
     Provider.GOOGLE: _list_google,
+    **{provider: _compatible_lister(provider, api) for provider, api in COMPATIBLE_APIS.items()},
 }
 
 
@@ -202,7 +267,7 @@ def create_model_lister(transport: httpx.AsyncBaseTransport | None = None) -> Mo
         seen: set[str] = set()
         unique = []
         for model in models:
-            if _is_plain_model_name(model.id) and model.id not in seen:
+            if is_model_name(model.id) and model.id not in seen:
                 seen.add(model.id)
                 unique.append(model)
         return unique
