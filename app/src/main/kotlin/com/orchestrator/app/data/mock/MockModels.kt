@@ -1,9 +1,20 @@
 package com.orchestrator.app.data.mock
 
-enum class Provider(val label: String, val initial: String, val sampleModel: String) {
-  CLAUDE("Claude", "C", "Sample Claude model"),
-  CHATGPT("ChatGPT", "G", "Sample ChatGPT model"),
-  GEMINI("Gemini", "Ge", "Sample Gemini model"),
+/** [keyHelp] says where to get a key and what it costs, as of December 2026. */
+enum class Provider(val label: String, val initial: String, val sampleModel: String, val keyHelp: String) {
+  CLAUDE("Claude", "C", "Sample Claude model", "Get a key at console.anthropic.com. You pay per use."),
+  CHATGPT("ChatGPT", "G", "Sample ChatGPT model", "Get a key at platform.openai.com. You pay per use."),
+  GEMINI("Gemini", "Ge", "Sample Gemini model", "Get a key at aistudio.google.com. It has a free tier."),
+  GROQ("Groq", "Gq", "Sample Groq model", "Get a key at console.groq.com. It has a free tier with fast open models."),
+  OPENROUTER(
+    "OpenRouter",
+    "OR",
+    "Sample OpenRouter model",
+    "Get a key at openrouter.ai. One key reaches hundreds of models, and those marked “free” cost nothing.",
+  ),
+  DEEPSEEK("DeepSeek", "DS", "Sample DeepSeek model", "Get a key at platform.deepseek.com. You pay per use, at low prices."),
+  MISTRAL("Mistral", "M", "Sample Mistral model", "Get a key at console.mistral.ai. It has a free tier."),
+  XAI("Grok", "X", "Sample Grok model", "Get a key from xAI at console.x.ai. You pay per use."),
 }
 
 enum class MessageRole { USER, ASSISTANT, HANDOFF }

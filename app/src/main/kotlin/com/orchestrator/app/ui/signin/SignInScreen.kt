@@ -97,7 +97,11 @@ fun SignInScreen(
       Spacer(Modifier.height(32.dp))
 
       Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        ValuePoint(Icons.Outlined.Key, "Your own API keys", "Pay Anthropic, OpenAI and Google directly.")
+        ValuePoint(
+          Icons.Outlined.Key,
+          "Your own API keys",
+          "Claude, ChatGPT, Gemini, Groq, OpenRouter, DeepSeek, Mistral and Grok. Some have free tiers.",
+        )
         ValuePoint(Icons.Outlined.Lock, "Keys stay protected", "Stored encrypted on the server and never shown again.")
         ValuePoint(Icons.Outlined.AutoAwesome, "Everything together", "Compare models, run agents and automate work.")
       }

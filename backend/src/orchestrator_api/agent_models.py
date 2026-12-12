@@ -1,4 +1,4 @@
-"""One model call with tools, for agents, behind one interface for Anthropic, OpenAI and Google.
+"""One model call with tools, for agents, behind one interface for every supported provider.
 
 Agents don't stream: a step is shown when it's finished. The conversation is held in a
 provider-neutral form. Each model turn also keeps the provider's own record of it (``raw``), which
@@ -9,6 +9,7 @@ Checked against provider docs on 2026-12-06:
 - Anthropic: platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use
 - OpenAI: developers.openai.com/api/docs/guides/function-calling (Responses API)
 - Google: ai.google.dev/gemini-api/docs/function-calling
+- OpenAI-compatible providers: see compatible_providers.py (Chat Completions function calling)
 """
 
 import json
@@ -19,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from orchestrator_api.compatible_providers import COMPATIBLE_APIS, CompatibleApi
 from orchestrator_api.models import Provider
 from orchestrator_api.provider_streams import (
     _ANTHROPIC_STOP_REASONS,
@@ -29,8 +31,11 @@ from orchestrator_api.provider_streams import (
     Usage,
     _code_for_status,
     _google_status_code,
-    _is_plain_model_name,
     _openai_status_code,
+    compatible_error,
+    compatible_usage,
+    is_model_name,
+    is_path_safe_model_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -419,6 +424,97 @@ def _google_reply(payload: dict[str, Any]) -> AgentReply:
     return AgentReply("".join(texts), tuple(calls), usage, reason, raw=parts)
 
 
+# ----- OpenAI-compatible (Groq, OpenRouter, DeepSeek, Mistral, xAI) -----
+
+
+def _compatible_body(api: CompatibleApi) -> Callable[[AgentRequest], dict[str, Any]]:
+    def body(request: AgentRequest) -> dict[str, Any]:
+        # Rebuilt from the neutral form every time: these providers keep nothing between calls,
+        # and some refuse their own reasoning fields when they're sent back.
+        messages: list[dict[str, Any]] = [{"role": "system", "content": request.system}]
+        for message in request.messages:
+            if message.role == "user":
+                messages.append({"role": "user", "content": message.text})
+            elif message.role == "assistant":
+                entry: dict[str, Any] = {"role": "assistant", "content": message.text}
+                if message.tool_calls:
+                    entry["tool_calls"] = [
+                        {
+                            "id": c.id,
+                            "type": "function",
+                            "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
+                        }
+                        for c in message.tool_calls
+                    ]
+                messages.append(entry)
+            else:
+                result: dict[str, Any] = {
+                    "role": "tool",
+                    "tool_call_id": message.tool_call_id,
+                    # These providers have no error flag on a result, so the text says it.
+                    "content": f"Error: {message.text}" if message.is_error else message.text,
+                }
+                if api.names_tool_results and message.tool_name:
+                    result["name"] = message.tool_name
+                messages.append(result)
+        body: dict[str, Any] = {
+            "model": request.model,
+            "messages": messages,
+            "max_tokens": request.max_output_tokens,
+        }
+        if request.tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema,
+                    },
+                }
+                for t in request.tools
+            ]
+        return body
+
+    return body
+
+
+def _compatible_reply(payload: dict[str, Any]) -> AgentReply:
+    if "error" in payload:
+        raise ProviderError(compatible_error(payload.get("error")))
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ProviderError(ProviderErrorCode.PROVIDER_ERROR)
+    choice = choices[0]
+    message = choice.get("message") or {}
+    if not isinstance(message, dict):
+        raise ProviderError(ProviderErrorCode.PROVIDER_ERROR)
+    text = message.get("content") if isinstance(message.get("content"), str) else ""
+    calls: list[ToolCall] = []
+    for item in message.get("tool_calls") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("function"), dict):
+            continue
+        function = item["function"]
+        call_id = item.get("id") if isinstance(item.get("id"), str) else f"call_{len(calls) + 1}"
+        calls.append(
+            ToolCall(call_id, str(function.get("name")), _arguments(function.get("arguments")))
+        )
+    finish = choice.get("finish_reason")
+    if finish == "length":
+        reason = FinishReason.LENGTH
+    elif finish == "content_filter":
+        reason = FinishReason.BLOCKED
+    else:
+        reason = FinishReason.COMPLETE
+    return AgentReply(text, tuple(calls), compatible_usage(payload.get("usage")), reason)
+
+
+def _path_safe(model: str) -> str:
+    if not is_path_safe_model_name(model):
+        raise ProviderError(ProviderErrorCode.REQUEST_REJECTED)
+    return model
+
+
 # ----- Shared -----
 
 
@@ -448,19 +544,30 @@ _ADAPTERS = {
     ),
     Provider.GOOGLE: _Adapter(
         lambda model: (
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            f"https://generativelanguage.googleapis.com/v1beta/models/{_path_safe(model)}"
+            ":generateContent"
         ),
         lambda key: {"x-goog-api-key": key},
         _google_body,
         _google_reply,
         _google_status_code,
     ),
+    **{
+        provider: _Adapter(
+            lambda _, api=api: f"{api.base_url}/chat/completions",
+            lambda key: {"Authorization": f"Bearer {key}"},
+            _compatible_body(api),
+            _compatible_reply,
+            _openai_status_code,
+        )
+        for provider, api in COMPATIBLE_APIS.items()
+    },
 }
 
 
 def create_model_caller(transport: httpx.AsyncBaseTransport | None = None) -> ModelCaller:
     async def call(provider: Provider, api_key: str, request: AgentRequest) -> AgentReply:
-        if not _is_plain_model_name(request.model) or not request.messages:
+        if not is_model_name(request.model) or not request.messages:
             raise ProviderError(ProviderErrorCode.REQUEST_REJECTED)
         adapter = _ADAPTERS[provider]
         try:

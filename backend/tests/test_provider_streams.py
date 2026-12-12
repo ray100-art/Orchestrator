@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
+from orchestrator_api.compatible_providers import COMPATIBLE_APIS
 from orchestrator_api.models import Provider
 from orchestrator_api.provider_streams import (
     ChatRequest,
@@ -152,10 +153,19 @@ GOOGLE_REPLY = sse(
     ),
 )
 
+COMPATIBLE_REPLY = sse(
+    (None, {"choices": [{"delta": {"content": "Hello"}, "finish_reason": None}]}),
+    (None, {"choices": [{"delta": {"content": " world"}, "finish_reason": None}]}),
+    (None, {"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    (None, {"choices": [], "usage": {"prompt_tokens": 25, "completion_tokens": 15}}),
+    (None, "[DONE]"),
+)
+
 REPLIES = {
     Provider.ANTHROPIC: ANTHROPIC_REPLY,
     Provider.OPENAI: OPENAI_REPLY,
     Provider.GOOGLE: GOOGLE_REPLY,
+    **{provider: COMPATIBLE_REPLY for provider in COMPATIBLE_APIS},
 }
 
 
@@ -252,7 +262,7 @@ async def test_no_system_prompt_is_sent_when_there_is_none(provider: Provider) -
     assert not {"system", "instructions", "systemInstruction"} & body.keys()
 
 
-@pytest.mark.parametrize("model", ["", "../other", "model?key=x", "model:generate", "a" * 201])
+@pytest.mark.parametrize("model", ["", "../other", "model?key=x", "a/../b", "a" * 201])
 @pytest.mark.parametrize("provider", list(Provider))
 async def test_odd_model_names_are_refused_before_any_call(provider: Provider, model: str) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
@@ -260,6 +270,20 @@ async def test_odd_model_names_are_refused_before_any_call(provider: Provider, m
 
     with pytest.raises(ProviderError) as caught:
         await collect(provider, httpx.MockTransport(respond), ChatRequest(model, REQUEST.turns))
+    assert caught.value.code is ProviderErrorCode.REQUEST_REJECTED
+
+
+@pytest.mark.parametrize("model", ["model:generate", "models/other"])
+async def test_google_refuses_names_that_change_its_path(model: str) -> None:
+    # Google puts the model into the path. Other providers send it in the body, where OpenRouter
+    # names like "meta-llama/llama-3.3-70b-instruct:free" are normal.
+    def respond(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no call should be made")
+
+    with pytest.raises(ProviderError) as caught:
+        await collect(
+            Provider.GOOGLE, httpx.MockTransport(respond), ChatRequest(model, REQUEST.turns)
+        )
     assert caught.value.code is ProviderErrorCode.REQUEST_REJECTED
 
 
